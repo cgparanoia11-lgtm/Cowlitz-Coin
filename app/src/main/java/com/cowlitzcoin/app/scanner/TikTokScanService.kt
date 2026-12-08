@@ -404,12 +404,6 @@ class TikTokScanService : Service() {
             val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
             val screenshot = File(directory, filename)
             withContext(Dispatchers.IO) { screenshot.writeBytes(screenshotBytes) }
-            val itemFilename = "item_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
-            val itemScreenshot = File(directory, itemFilename)
-            val itemScreenshotPath = runCatching {
-                withContext(Dispatchers.IO) { itemScreenshot.writeBytes(itemScreenshotBytes) }
-                itemScreenshot.absolutePath
-            }.getOrNull()
             // Buyer and item are optional when the completed marker and winning price are clear.
             val needsReview = failedOrder || !completedSale || cents <= 0L
             if (needsReview) {
