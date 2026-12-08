@@ -35,5 +35,13 @@ data class PendingSale(
     val platform: String,
     val soldPriceCents: Long,
     val capturedAt: Long = System.currentTimeMillis(),
-    val sourceNote: String = ""
+    val sourceNote: String = "",
+    val screenshotPath: String? = null,
+    val detectionKey: String = ""
+)
+
+@Entity(tableName = "detected_events")
+data class DetectionRecord(
+    @androidx.room.PrimaryKey val detectionKey: String,
+    val detectedAt: Long = System.currentTimeMillis()
 )
