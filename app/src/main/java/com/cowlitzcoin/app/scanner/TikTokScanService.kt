@@ -71,6 +71,11 @@ class TikTokScanService : Service() {
     private var overlayHeader: TextView? = null
     private var overlayLog: TextView? = null
     private var overlayExpanded = true
+    private var trackingActive = true
+    private var pendingOverlayCount = 0
+    private var overlayStartButton: TextView? = null
+    private var overlayStopButton: TextView? = null
+    private var overlayControls: LinearLayout? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -129,7 +134,7 @@ class TikTokScanService : Service() {
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader?.setOnImageAvailableListener({ reader ->
             val now = SystemClock.elapsedRealtime()
-            if (now - lastFrameAt < FRAME_INTERVAL_MS || !processing.compareAndSet(false, true)) {
+            if (!trackingActive || now - lastFrameAt < FRAME_INTERVAL_MS || !processing.compareAndSet(false, true)) {
                 reader.acquireLatestImage()?.close()
                 return@setOnImageAvailableListener
             }
@@ -180,9 +185,10 @@ class TikTokScanService : Service() {
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
-        val markers = listOf("sold", "purchase complete", "order placed", "payment received", "paid")
+        val markers = listOf("sold", "purchase complete", "order placed", "payment received", "paid", "winning bid")
+        val hasWinMarker = Regex("""\bwon\b""").containsMatchIn(normalized)
         val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
-        if (markers.none { normalized.contains(it) } || priceMatch == null) {
+        if ((markers.none { normalized.contains(it) } && !hasWinMarker) || priceMatch == null) {
             bitmap.recycle()
             return
         }
@@ -195,7 +201,7 @@ class TikTokScanService : Service() {
             return
         }
 
-        val excluded = listOf("sold", "purchase", "complete", "order", "payment", "received", "paid", "buyer")
+        val excluded = listOf("sold", "purchase", "complete", "order", "payment", "received", "paid", "buyer", "won", "winning bid")
         val description = lines.firstOrNull { line ->
             line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
                 excluded.none { line.lowercase(Locale.US).contains(it) }
@@ -261,7 +267,34 @@ class TikTokScanService : Service() {
             textSize = 11f
             maxLines = 5
         }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(6))
+        }
+        fun trackingButton(label: String, color: Int): TextView = TextView(this).apply {
+            text = label
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = GradientDrawable().apply {
+                setColor(color)
+                cornerRadius = dp(7).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, WindowManager.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+        }
+        val startButton = trackingButton("START TRACKING", Color.rgb(35, 135, 75))
+        val stopButton = trackingButton("STOP TRACKING", Color.rgb(170, 55, 55))
+        startButton.setOnClickListener { trackingActive = true; refreshOverlayState() }
+        stopButton.setOnClickListener { trackingActive = false; refreshOverlayState() }
+        controls.addView(startButton)
+        controls.addView(stopButton)
         root.addView(header)
+        root.addView(controls)
         root.addView(log)
         val params = WindowManager.LayoutParams(
             dp(220), WindowManager.LayoutParams.WRAP_CONTENT,
@@ -298,6 +331,7 @@ class TikTokScanService : Service() {
                     if (!moved) {
                         overlayExpanded = !overlayExpanded
                         log.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
+                        controls.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
                     }
                     true
                 }
@@ -314,6 +348,10 @@ class TikTokScanService : Service() {
             overlayRoot = root
             overlayHeader = header
             overlayLog = log
+            overlayControls = controls
+            overlayStartButton = startButton
+            overlayStopButton = stopButton
+            refreshOverlayState()
             scope.launch {
                 CowlitzDatabase.get(applicationContext).dao().observePendingSales().collect { entries ->
                     val latest = entries.take(3).joinToString("\\n") { item ->
@@ -321,7 +359,8 @@ class TikTokScanService : Service() {
                         "$label  ${moneyText(item.soldPriceCents)}"
                     }.ifBlank { "Waiting for possible sales…" }
                     Handler(mainLooper).post {
-                        overlayHeader?.text = "● Cowlitz Coin  •  ${entries.size} pending"
+                        pendingOverlayCount = entries.size
+                        refreshOverlayState()
                         overlayLog?.text = latest
                     }
                 }
@@ -329,6 +368,14 @@ class TikTokScanService : Service() {
         } catch (_: Exception) {
             overlayRoot = null
         }
+    }
+
+    private fun refreshOverlayState() {
+        overlayHeader?.text = "● Cowlitz Coin  •  ${if (trackingActive) "TRACKING" else "PAUSED"}  •  $pendingOverlayCount pending"
+        overlayStartButton?.isEnabled = !trackingActive
+        overlayStopButton?.isEnabled = trackingActive
+        overlayStartButton?.alpha = if (trackingActive) 0.5f else 1f
+        overlayStopButton?.alpha = if (trackingActive) 1f else 0.5f
     }
 
     private fun moneyText(cents: Long): String =
@@ -339,6 +386,9 @@ class TikTokScanService : Service() {
         overlayRoot = null
         overlayHeader = null
         overlayLog = null
+        overlayControls = null
+        overlayStartButton = null
+        overlayStopButton = null
         overlayManager = null
     }
 
