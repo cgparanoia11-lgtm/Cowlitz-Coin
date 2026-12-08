@@ -181,9 +181,9 @@ class TikTokScanService : Service() {
         val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
         buffer.rewind()
         full.copyPixelsFromBuffer(buffer)
-        // Restrict OCR to a narrow bottom strip intended to cover only TikTok's white winning-bid bar.
-        // Keep the bottom edge fixed and reduce the scanned height to approximately 0.55 physical inches.
-        val cropHeight = (densityDpi * 0.55f).toInt().coerceIn(1, image.height)
+        // Keep the crop anchored to the bottom edge, but allow enough height to include the full winning-bid bar.
+        // This is a middle ground between the earlier overly tall crop and the 0.55-inch crop that missed the bar.
+        val cropHeight = (densityDpi * 0.9f).toInt().coerceIn(1, image.height)
         val top = image.height - cropHeight
         val crop = Bitmap.createBitmap(full, 0, top, image.width, cropHeight)
         full.recycle()
@@ -259,7 +259,7 @@ class TikTokScanService : Service() {
                     buyer = buyer,
                     platform = "TikTok",
                     soldPriceCents = cents,
-                    sourceNote = "Detected from the narrow bottom scan strip (white-bar area)",
+                    sourceNote = "Detected from the adjusted bottom scan strip (white-bar area)",
                     screenshotPath = screenshot.absolutePath,
                     detectionKey = detectionKey
                 )
