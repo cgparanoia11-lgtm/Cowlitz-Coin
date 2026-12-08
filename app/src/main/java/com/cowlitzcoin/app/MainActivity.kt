@@ -1,8 +1,6 @@
 package com.cowlitzcoin.app
 
 import android.os.Bundle
-import android.net.Uri
-import android.provider.Settings
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -84,13 +82,6 @@ private fun CowlitzApp(dao: CowlitzDao) {
             when (screen) {
                 Screen.Dashboard -> DashboardScreen(
                     dao,
-                    onOpenOverlay = {
-                        if (Settings.canDrawOverlays(context)) {
-                            context.startService(Intent(context, TikTokScanService::class.java).setAction(TikTokScanService.ACTION_SHOW_OVERLAY))
-                        } else {
-                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
-                        }
-                    },
                     onStartTikTokScan = { captureLauncher.launch(projectionManager.createScreenCaptureIntent()) },
                     onStopTikTokScan = { context.stopService(Intent(context, TikTokScanService::class.java)) }
                 )
@@ -111,7 +102,7 @@ private fun parseCents(value: String): Long? =
         ?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
 
 @Composable
-private fun DashboardScreen(dao: CowlitzDao, onOpenOverlay: () -> Unit, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
+private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
     val revenue by dao.observeRevenueCents().collectAsState(initial = 0L)
     val profit by dao.observeProfitCents().collectAsState(initial = 0L)
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
@@ -122,11 +113,8 @@ private fun DashboardScreen(dao: CowlitzDao, onOpenOverlay: () -> Unit, onStartT
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("TikTok live scanner", style = MaterialTheme.typography.titleMedium)
-                Text("The scanner checks only the bottom 1.5 inches for auction wins. Open the overlay separately; scanning can only be started here.")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onOpenOverlay, modifier = Modifier.weight(1f)) { Text("Open Overlay") }
-                    Button(onClick = onStartTikTokScan, modifier = Modifier.weight(1f)) { Text("Start Scanning") }
-                }
+                Text("Tap Start Scanning and select TikTok in the screen-capture prompt. The overlay will open with scanning OFF; use its START and STOP buttons when you're ready.")
+                Button(onClick = onStartTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Start Scanning") }
                 OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Stop Scanning") }
             }
         }
