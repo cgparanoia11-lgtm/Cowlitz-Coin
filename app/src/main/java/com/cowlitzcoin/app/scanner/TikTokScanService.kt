@@ -200,19 +200,29 @@ class TikTokScanService : Service() {
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
-        // Only treat an auction result as a sale. A live "currently winning" bidder or a
-        // viewer's payment/congratulations popup is not sufficient on its own.
-        val hasWinnerLabel = Regex("""\bwinner\b""").containsMatchIn(normalized) || normalized.contains("winning bidder")
-        val hasCompletedAuctionMarker = normalized.contains("auction ended") ||
-            hasWinnerLabel || normalized.contains("won by") || normalized.contains("sold to") ||
-            (normalized.contains("winning bid") && !normalized.contains("current winning bid") && hasWinnerLabel)
-        val isSurpriseSet = normalized.contains("surprise set")
-        val hasSurpriseReveal = isSurpriseSet && (
-            normalized.contains("assigned item") || normalized.contains("item revealed") ||
-            normalized.contains("your item") || hasWinnerLabel
-        )
-        val isCompletedSale = hasCompletedAuctionMarker || hasSurpriseReveal
-        if (!isCompletedSale) {
+
+        // Show what OCR actually sees so a blank crop/capture failure is immediately visible.
+        Handler(mainLooper).post {
+            overlayLog?.text = if (normalized.isBlank()) {
+                "OCR: no text found in scan area."
+            } else {
+                "OCR: " + normalized.take(220)
+            }
+        }
+
+        // Be permissive at the detection stage. This is a viewer-side sales log:
+        // uncertain events go to Pending Review rather than being silently discarded.
+        val hasSaleMarker = Regex("""\\bwon\\b""").containsMatchIn(normalized) ||
+            normalized.contains("winning bid") ||
+            normalized.contains("winning bidder") ||
+            Regex("""\\bwinner\\b""").containsMatchIn(normalized) ||
+            normalized.contains("auction ended") ||
+            normalized.contains("sold to") ||
+            normalized.contains("won by") ||
+            normalized.contains("surprise set") ||
+            normalized.contains("item revealed") ||
+            normalized.contains("assigned item")
+        if (!hasSaleMarker) {
             consecutiveNoWinScans++
             if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
             bitmap.recycle()
@@ -223,19 +233,12 @@ class TikTokScanService : Service() {
             bitmap.recycle()
             return
         }
-        val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
-        if (priceMatch == null) {
-            bitmap.recycle()
-            return
-        }
 
-        val cents = priceMatch.value.replace("$", "").replace(",", "").trim()
-            .toBigDecimalOrNull()?.movePointRight(2)
+        val priceMatch = Regex("""\\$\\s?\\d{1,3}(?:,\\d{3})*(?:\\.\\d{2})?""").find(normalized)
+        val cents = priceMatch?.value?.replace("$", "")?.replace(",", "")?.trim()
+            ?.toBigDecimalOrNull()?.movePointRight(2)
             ?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
-        if (cents == null || cents <= 0) {
-            bitmap.recycle()
-            return
-        }
+            ?.takeIf { it > 0 } ?: 0L
 
         winEventLatched = true
         val excluded = listOf(
@@ -243,13 +246,13 @@ class TikTokScanService : Service() {
             "surprise set", "assigned item", "item revealed", "sold to", "won by"
         )
         val description = lines.firstOrNull { line ->
-            line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
+            line.length >= 3 && !Regex("""\\$\\s?\\d""").containsMatchIn(line) &&
                 excluded.none { line.lowercase(Locale.US).contains(it) } &&
                 !line.lowercase(Locale.US).contains("remaining")
-        }?.take(120) ?: if (isSurpriseSet) "Surprise Set — item needs review" else "TikTok auction — item needs review"
-        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
+        }?.take(120) ?: if (normalized.contains("surprise set")) "Surprise Set — item needs review" else "TikTok auction — item needs review"
+        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\\s*(?:is\\s+)?[:\\-]?\\s*@?([A-Za-z0-9_.]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
-        val saleType = if (isSurpriseSet) "SURPRISE_SET" else "REGULAR_AUCTION"
+        val saleType = if (normalized.contains("surprise set") || normalized.contains("item revealed") || normalized.contains("assigned item")) "SURPRISE_SET" else "REGULAR_AUCTION"
         val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
         val detectionKey = MessageDigest.getInstance("SHA-256")
             .digest(eventIdentity.toByteArray())
@@ -274,7 +277,7 @@ class TikTokScanService : Service() {
                     buyer = buyer,
                     platform = "TikTok",
                     soldPriceCents = cents,
-                    sourceNote = if (isSurpriseSet) "Viewer-side TikTok Surprise Set result" else "Viewer-side TikTok completed auction result",
+                    sourceNote = if (cents == 0L) "Price not detected — enter it during review" else "Viewer-side TikTok sale event",
                     screenshotPath = screenshot.absolutePath,
                     detectionKey = detectionKey,
                     saleType = saleType
@@ -282,7 +285,6 @@ class TikTokScanService : Service() {
             )
         }
     }
-
 
     private fun showFloatingOverlay() {
         if (!Settings.canDrawOverlays(this) || overlayRoot != null) return
