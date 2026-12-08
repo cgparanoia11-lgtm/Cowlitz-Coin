@@ -18,6 +18,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -79,6 +83,7 @@ class TikTokScanService : Service() {
     private var trackingActive = false
     private var pendingOverlayCount = 0
     private var overlayParams: WindowManager.LayoutParams? = null
+    private var scanAreaSelector: FrameLayout? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -181,11 +186,13 @@ class TikTokScanService : Service() {
         val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
         buffer.rewind()
         full.copyPixelsFromBuffer(buffer)
-        // TikTok's viewer-side auction result and Surprise Set reveal appear in the lower LIVE interface.
-        // Scan the lower third rather than a tiny strip fixed to the physical bottom edge.
-        val cropHeight = (image.height * 0.34f).toInt().coerceIn(1, image.height)
-        val top = image.height - cropHeight
-        val crop = Bitmap.createBitmap(full, 0, top, image.width, cropHeight)
+        // Use the user's saved normalized scan rectangle, mapped to the captured frame.
+        val prefs = getSharedPreferences("scan_area", MODE_PRIVATE)
+        val left = (prefs.getFloat("left", 0.05f) * image.width).toInt().coerceIn(0, image.width - 1)
+        val top = (prefs.getFloat("top", 0.58f) * image.height).toInt().coerceIn(0, image.height - 1)
+        val right = (prefs.getFloat("right", 0.95f) * image.width).toInt().coerceIn(left + 1, image.width)
+        val bottom = (prefs.getFloat("bottom", 0.92f) * image.height).toInt().coerceIn(top + 1, image.height)
+        val crop = Bitmap.createBitmap(full, left, top, right - left, bottom - top)
         full.recycle()
         return crop
     }
@@ -345,8 +352,14 @@ class TikTokScanService : Service() {
         controls.addView(stopButton, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
             marginStart = dp(5)
         })
+        val areaButton = controlButton("SET SCAN AREA", Color.rgb(45, 105, 155)) {
+            showScanAreaSelector()
+        }
         root.addView(header)
         root.addView(controls)
+        root.addView(areaButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply {
+            topMargin = dp(6)
+        })
         root.addView(log)
         val params = WindowManager.LayoutParams(
             dp(220), WindowManager.LayoutParams.WRAP_CONTENT,
@@ -418,6 +431,173 @@ class TikTokScanService : Service() {
         }
     }
 
+    private fun showScanAreaSelector() {
+        if (scanAreaSelector != null || overlayManager == null) return
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val prefs = getSharedPreferences("scan_area", MODE_PRIVATE)
+        val screenWidth = resources.displayMetrics.widthPixels.toFloat()
+        val screenHeight = resources.displayMetrics.heightPixels.toFloat()
+        val initial = RectF(
+            prefs.getFloat("left", 0.05f) * screenWidth,
+            prefs.getFloat("top", 0.58f) * screenHeight,
+            prefs.getFloat("right", 0.95f) * screenWidth,
+            prefs.getFloat("bottom", 0.92f) * screenHeight
+        )
+        val selector = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val selection = ScanAreaSelectionView(this, initial, dp(120))
+        selector.addView(selection, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(28, 31, 36))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.rgb(82, 190, 130))
+            }
+        }
+        val instructions = TextView(this).apply {
+            text = "Drag box to move • drag corners to resize"
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            setPadding(dp(4), 0, dp(8), 0)
+        }
+        val done = TextView(this).apply {
+            text = "DONE"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(35, 135, 75))
+                cornerRadius = dp(8).toFloat()
+            }
+            setOnClickListener {
+                val r = selection.bounds()
+                prefs.edit()
+                    .putFloat("left", (r.left / screenWidth).coerceIn(0f, 1f))
+                    .putFloat("top", (r.top / screenHeight).coerceIn(0f, 1f))
+                    .putFloat("right", (r.right / screenWidth).coerceIn(0f, 1f))
+                    .putFloat("bottom", (r.bottom / screenHeight).coerceIn(0f, 1f))
+                    .apply()
+                overlayManager?.removeView(selector)
+                scanAreaSelector = null
+                overlayLog?.text = "Scan area saved. Scanner will use only this box."
+            }
+        }
+        val cancel = TextView(this).apply {
+            text = "CANCEL"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            setPadding(dp(8), dp(9), dp(8), dp(9))
+            setOnClickListener {
+                overlayManager?.removeView(selector)
+                scanAreaSelector = null
+            }
+        }
+        toolbar.addView(instructions, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        toolbar.addView(cancel)
+        toolbar.addView(done)
+        selector.addView(toolbar, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ).apply { setMargins(dp(8), dp(34), dp(8), 0) })
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        try {
+            overlayManager?.addView(selector, params)
+            scanAreaSelector = selector
+        } catch (_: Exception) {
+            scanAreaSelector = null
+            overlayLog?.text = "Couldn't open scan area selector."
+        }
+    }
+
+    private class ScanAreaSelectionView(
+        context: android.content.Context,
+        initial: RectF,
+        private val minimumSize: Int
+    ) : View(context) {
+        private val area = RectF(initial)
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(55, 0, 0, 0) }
+        private val boxFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(45, 70, 210, 135) }
+        private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(70, 230, 145); style = Paint.Style.STROKE; strokeWidth = 4f
+        }
+        private val handles = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
+        private var mode = 0
+        private var lastX = 0f
+        private var lastY = 0f
+        private val handleRadius = 34f
+
+        fun bounds(): RectF = RectF(area)
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fill)
+            canvas.drawRect(area, boxFill)
+            canvas.drawRect(area, border)
+            val points = arrayOf(
+                area.left to area.top, area.right to area.top,
+                area.left to area.bottom, area.right to area.bottom
+            )
+            points.forEach { (x, y) -> canvas.drawCircle(x, y, handleRadius / 2f, handles) }
+            val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE; textSize = 34f; typeface = Typeface.DEFAULT_BOLD
+            }
+            canvas.drawText("SCAN AREA", area.left + 12f, (area.top + 42f).coerceAtMost(area.bottom - 8f), label)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastX = event.x; lastY = event.y
+                    val corners = arrayOf(
+                        area.left to area.top, area.right to area.top,
+                        area.left to area.bottom, area.right to area.bottom
+                    )
+                    mode = corners.indexOfFirst { (x, y) ->
+                        kotlin.math.hypot(event.x - x, event.y - y) <= handleRadius
+                    }.let { if (it >= 0) it + 1 else if (area.contains(event.x, event.y)) 5 else 0 }
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastX
+                    val dy = event.y - lastY
+                    when (mode) {
+                        1 -> { area.left = (area.left + dx).coerceAtMost(area.right - minimumSize); area.top = (area.top + dy).coerceAtMost(area.bottom - minimumSize) }
+                        2 -> { area.right = (area.right + dx).coerceAtLeast(area.left + minimumSize); area.top = (area.top + dy).coerceAtMost(area.bottom - minimumSize) }
+                        3 -> { area.left = (area.left + dx).coerceAtMost(area.right - minimumSize); area.bottom = (area.bottom + dy).coerceAtLeast(area.top + minimumSize) }
+                        4 -> { area.right = (area.right + dx).coerceAtLeast(area.left + minimumSize); area.bottom = (area.bottom + dy).coerceAtLeast(area.top + minimumSize) }
+                        5 -> {
+                            val w = area.width(); val h = area.height()
+                            val l = (area.left + dx).coerceIn(0f, width - w)
+                            val t = (area.top + dy).coerceIn(0f, height - h)
+                            area.set(l, t, l + w, t + h)
+                        }
+                    }
+                    lastX = event.x; lastY = event.y
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { mode = 0; return true }
+            }
+            return true
+        }
+    }
+
     private fun refreshOverlayState() {
         val state = if (trackingActive) "SCANNING" else "SCANNER OFF"
         overlayHeader?.text = "● Cowlitz Coin  •  $state  •  $pendingOverlayCount pending"
@@ -427,6 +607,8 @@ class TikTokScanService : Service() {
         java.text.NumberFormat.getCurrencyInstance(Locale.US).format(cents / 100.0)
 
     private fun hideFloatingOverlay() {
+        scanAreaSelector?.let { view -> runCatching { overlayManager?.removeView(view) } }
+        scanAreaSelector = null
         overlayRoot?.let { view -> runCatching { overlayManager?.removeView(view) } }
         overlayRoot = null
         overlayHeader = null
