@@ -58,6 +58,8 @@ class TikTokScanService : Service() {
         const val EXTRA_RESULT_DATA = "projection_result_data"
         const val ACTION_SHOW_OVERLAY = "com.cowlitzcoin.app.SHOW_OVERLAY"
         const val ACTION_START_SCANNING = "com.cowlitzcoin.app.START_SCANNING"
+        @Volatile private var runningService: TikTokScanService? = null
+        fun hasActiveProjection(): Boolean = runningService?.projection != null
         private const val CHANNEL_ID = "tiktok_screen_scanner"
         private const val NOTIFICATION_ID = 4201
         private const val FRAME_INTERVAL_MS = 2200L
@@ -85,11 +87,22 @@ class TikTokScanService : Service() {
     private var overlayParams: WindowManager.LayoutParams? = null
     private var scanAreaSelector: FrameLayout? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        runningService = this
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SHOW_OVERLAY) {
+            if (projection == null) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            trackingActive = false
             showFloatingOverlay()
+            refreshOverlayState()
             return START_NOT_STICKY
         }
         if (intent?.action != ACTION_START_SCANNING) {
@@ -710,6 +723,7 @@ class TikTokScanService : Service() {
     }
 
     override fun onDestroy() {
+        if (runningService === this) runningService = null
         hideFloatingOverlay()
         virtualDisplay?.release()
         imageReader?.close()

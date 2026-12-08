@@ -7,6 +7,8 @@ import android.media.projection.MediaProjectionManager
 import android.provider.Settings
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -85,15 +87,22 @@ private fun CowlitzApp(dao: CowlitzDao) {
         }
     }
     val reopenTikTokOverlay = {
-        // The close-overlay action leaves the existing projection service running.
-        // Bring TikTok forward, then ask that same service to recreate its floating controls.
-        val tiktokIntent = context.packageManager.getLaunchIntentForPackage("com.zhiliaoapp.musically")
-        if (tiktokIntent != null) {
-            tiktokIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            context.startActivity(tiktokIntent)
-            context.startService(Intent(context, TikTokScanService::class.java).apply {
-                action = TikTokScanService.ACTION_SHOW_OVERLAY
-            })
+        // A projection cannot be reused if Android has already destroyed the scanner service.
+        // In that case, request screen-capture permission again instead of silently doing nothing.
+        if (!TikTokScanService.hasActiveProjection()) {
+            startTikTokScan()
+        } else {
+            val tiktokIntent = context.packageManager.getLaunchIntentForPackage("com.zhiliaoapp.musically")
+            if (tiktokIntent != null) {
+                tiktokIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                context.startActivity(tiktokIntent)
+                // Let TikTok reach the foreground before placing the overlay above it.
+                Handler(Looper.getMainLooper()).postDelayed({
+                    context.startService(Intent(context, TikTokScanService::class.java).apply {
+                        action = TikTokScanService.ACTION_SHOW_OVERLAY
+                    })
+                }, 900L)
+            }
         }
     }
     var screen by remember { mutableStateOf(Screen.Dashboard) }
