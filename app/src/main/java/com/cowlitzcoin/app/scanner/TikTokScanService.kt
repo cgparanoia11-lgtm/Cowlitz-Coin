@@ -250,7 +250,7 @@ class TikTokScanService : Service() {
             return
         }
 
-        val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
+        val priceMatch = Regex("""\$\s?\d+(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
         val cents = priceMatch?.value?.replace("$", "")?.replace(",", "")?.trim()
             ?.toBigDecimalOrNull()?.movePointRight(2)
             ?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
@@ -262,12 +262,15 @@ class TikTokScanService : Service() {
             "surprise set", "assigned item", "item revealed", "sold to", "won by"
         )
         val description = lines.firstOrNull { line ->
+            val lower = line.lowercase(Locale.US)
             line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
-                excluded.none { line.lowercase(Locale.US).contains(it) } &&
-                !line.lowercase(Locale.US).contains("remaining")
-        }?.take(120) ?: if (normalized.contains("surprise set")) "Surprise Set — item needs review" else "TikTok auction — item needs review"
-        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
-            .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
+                excluded.none { lower.contains(it) } &&
+                !listOf("remaining", "winning", "auction", "bid", "username", "tiktok").any { lower.contains(it) }
+        }?.take(120) ?: if (normalized.contains("surprise set")) "Surprise Set — item needs review" else "Item not detected"
+        val labeledBuyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
+            .find(rawText)?.groupValues?.getOrNull(1)?.trim()
+        val taggedBuyer = Regex("""@([A-Za-z0-9_.]{2,32})""").find(rawText)?.groupValues?.getOrNull(1)
+        val buyer = (labeledBuyer ?: taggedBuyer).orEmpty().take(40)
         val saleType = if (normalized.contains("surprise set") || normalized.contains("item revealed") || normalized.contains("assigned item")) "SURPRISE_SET" else "REGULAR_AUCTION"
         val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
         val detectionKey = MessageDigest.getInstance("SHA-256")
