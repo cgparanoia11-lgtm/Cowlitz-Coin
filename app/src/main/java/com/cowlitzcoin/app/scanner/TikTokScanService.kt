@@ -2,7 +2,18 @@ package com.cowlitzcoin.app.scanner
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service\nimport android.graphics.Color\nimport android.graphics.Typeface\nimport android.graphics.drawable.GradientDrawable\nimport android.net.Uri\nimport android.provider.Settings\nimport android.view.Gravity\nimport android.view.MotionEvent\nimport android.view.View\nimport android.view.WindowManager\nimport android.widget.LinearLayout\nimport android.widget.TextView
+import android.app.Service
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -93,7 +104,8 @@ class TikTokScanService : Service() {
         }
 
         try {
-            beginProjection(resultCode, resultData)\n            showFloatingOverlay()
+            beginProjection(resultCode, resultData)
+            showFloatingOverlay()
         } catch (_: Exception) {
             stopSelf()
         }
@@ -338,7 +350,8 @@ class TikTokScanService : Service() {
     }
 
     override fun onDestroy() {
-        hideFloatingOverlay()\n        virtualDisplay?.release()
+        hideFloatingOverlay()
+        virtualDisplay?.release()
         imageReader?.close()
         projection?.stop()
         workerThread?.quitSafely()
