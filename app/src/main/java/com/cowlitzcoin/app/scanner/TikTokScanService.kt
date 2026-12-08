@@ -1,0 +1,234 @@
+package com.cowlitzcoin.app.scanner
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import com.cowlitzcoin.app.data.CowlitzDatabase
+import com.cowlitzcoin.app.data.DetectionRecord
+import com.cowlitzcoin.app.data.PendingSale
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+class TikTokScanService : Service() {
+    companion object {
+        const val EXTRA_RESULT_CODE = "projection_result_code"
+        const val EXTRA_RESULT_DATA = "projection_result_data"
+        private const val CHANNEL_ID = "tiktok_screen_scanner"
+        private const val NOTIFICATION_ID = 4201
+        private const val FRAME_INTERVAL_MS = 1800L
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var lastFrameAt = 0L
+    private val processing = AtomicBoolean(false)
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+        val resultData: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultCode == 0 || resultData == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        createNotificationChannel()
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Cowlitz Coin is scanning TikTok")
+            .setContentText("Watching only the bottom third of your screen. Tap Stop in Cowlitz Coin to end.")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+
+        try {
+            beginProjection(resultCode, resultData)
+        } catch (_: Exception) {
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun beginProjection(resultCode: Int, data: Intent) {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val activeProjection = manager.getMediaProjection(resultCode, data)
+        projection = activeProjection
+        activeProjection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() { stopSelf() }
+        }, Handler(mainLooper))
+
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
+        workerThread = HandlerThread("CowlitzTikTokFrameReader").also { it.start() }
+        workerHandler = Handler(workerThread!!.looper)
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastFrameAt < FRAME_INTERVAL_MS || !processing.compareAndSet(false, true)) {
+                reader.acquireLatestImage()?.close()
+                return@setOnImageAvailableListener
+            }
+            lastFrameAt = now
+            val image = reader.acquireLatestImage()
+            if (image == null) {
+                processing.set(false)
+                return@setOnImageAvailableListener
+            }
+            try {
+                val bottomCrop = cropBottomThird(image)
+                if (bottomCrop == null) processing.set(false) else recognizeBottomThird(bottomCrop)
+            } catch (_: Exception) {
+                processing.set(false)
+            } finally {
+                image.close()
+            }
+        }, workerHandler)
+
+        virtualDisplay = activeProjection.createVirtualDisplay(
+            "CowlitzCoinTikTokScanner", width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader!!.surface, null, workerHandler
+        )
+    }
+
+    private fun cropBottomThird(image: Image): Bitmap? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val paddedWidth = plane.rowStride / pixelStride
+        val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
+        buffer.rewind()
+        full.copyPixelsFromBuffer(buffer)
+        val top = (image.height * 2) / 3
+        val crop = Bitmap.createBitmap(full, 0, top, image.width, image.height - top)
+        full.recycle()
+        return crop
+    }
+
+    private fun recognizeBottomThird(bitmap: Bitmap) {
+        recognizer.process(InputImage.fromBitmap(bitmap, 0))
+            .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap) }
+            .addOnFailureListener { bitmap.recycle() }
+            .addOnCompleteListener { processing.set(false) }
+    }
+
+    private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
+        val markers = listOf("sold", "purchase complete", "order placed", "payment received", "paid")
+        val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
+        if (markers.none { normalized.contains(it) } || priceMatch == null) {
+            bitmap.recycle()
+            return
+        }
+
+        val cents = priceMatch.value.replace("$", "").replace(",", "").trim()
+            .toBigDecimalOrNull()?.movePointRight(2)
+            ?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
+        if (cents == null || cents <= 0) {
+            bitmap.recycle()
+            return
+        }
+
+        val excluded = listOf("sold", "purchase", "complete", "order", "payment", "received", "paid", "buyer")
+        val description = lines.firstOrNull { line ->
+            line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
+                excluded.none { line.lowercase(Locale.US).contains(it) }
+        }?.take(120) ?: "TikTok sale detected"
+        val buyer = Regex("""(?i)(?:buyer|sold to|to)\s*[:\-]?\s*([A-Za-z0-9_. ]{2,32})""")
+            .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
+        val detectionKey = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(normalized.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+        val output = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
+        bitmap.recycle()
+        val screenshotBytes = output.toByteArray()
+
+        scope.launch {
+            val dao = CowlitzDatabase.get(applicationContext).dao()
+            val inserted = dao.registerDetection(DetectionRecord(detectionKey = detectionKey))
+            if (inserted == -1L) return@launch
+            val directory = File(filesDir, "sale-captures").apply { mkdirs() }
+            val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
+            val screenshot = File(directory, filename)
+            withContext(Dispatchers.IO) { screenshot.writeBytes(screenshotBytes) }
+            dao.addPendingSale(
+                PendingSale(
+                    description = description,
+                    buyer = buyer,
+                    platform = "TikTok",
+                    soldPriceCents = cents,
+                    sourceNote = "Detected from the bottom third of the screen",
+                    screenshotPath = screenshot.absolutePath,
+                    detectionKey = detectionKey
+                )
+            )
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(CHANNEL_ID, "TikTok screen scanner", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    override fun onDestroy() {
+        virtualDisplay?.release()
+        imageReader?.close()
+        projection?.stop()
+        workerThread?.quitSafely()
+        recognizer.close()
+        scope.cancel()
+        super.onDestroy()
+    }
+}
