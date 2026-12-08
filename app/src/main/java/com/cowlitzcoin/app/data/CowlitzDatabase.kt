@@ -35,6 +35,9 @@ interface CowlitzDao {
     @Query("DELETE FROM pending_sales WHERE id = :id")
     suspend fun deletePendingSale(id: Long)
 
+    @Query("UPDATE pending_sales SET soldPriceCents = :priceCents WHERE id = :id")
+    suspend fun updatePendingSalePrice(id: Long, priceCents: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun registerDetection(record: DetectionRecord): Long
 
