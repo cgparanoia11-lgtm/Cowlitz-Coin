@@ -311,6 +311,7 @@ private fun PendingScreen(dao: CowlitzDao) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(item.description, style = MaterialTheme.typography.titleMedium)
                         Text("${item.platform} • ${money(item.soldPriceCents)}")
+                        if (item.saleType != "MANUAL") Text(if (item.saleType == "SURPRISE_SET") "Sale type: Surprise Set" else "Sale type: Regular auction")
                         if (item.buyer.isNotBlank()) Text("Buyer: ${item.buyer}")
                         val evidence = remember(item.screenshotPath) {
                             item.screenshotPath?.let { path -> BitmapFactory.decodeFile(path)?.asImageBitmap() }
@@ -327,7 +328,7 @@ private fun PendingScreen(dao: CowlitzDao) {
                             Button(onClick = {
                                 scope.launch {
                                     dao.addSale(Sale(description = item.description, buyer = item.buyer, platform = item.platform,
-                                        soldPriceCents = item.soldPriceCents))
+                                        soldPriceCents = item.soldPriceCents, saleType = item.saleType))
                                     dao.deletePendingSale(item.id)
                                 }
                             }) { Text("Confirm") }
@@ -360,6 +361,8 @@ private fun SaleRow(sale: Sale) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Text(sale.description, style = MaterialTheme.typography.titleMedium)
+            if (sale.saleType != "MANUAL") Text(if (sale.saleType == "SURPRISE_SET") "Surprise Set" else "Regular auction",
+                style = MaterialTheme.typography.labelSmall)
             Text("${sale.platform} • Sold: ${money(sale.soldPriceCents)} • Cost: ${money(sale.costCents)}")
             Text("Profit / loss: ${money(sale.soldPriceCents - sale.costCents)}",
                 color = if (sale.soldPriceCents >= sale.costCents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
