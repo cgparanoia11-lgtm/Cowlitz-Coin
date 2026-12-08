@@ -202,7 +202,7 @@ class TikTokScanService : Service() {
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
         // Only treat an auction result as a sale. A live "currently winning" bidder or a
         // viewer's payment/congratulations popup is not sufficient on its own.
-        val hasWinnerLabel = Regex("""\bwinner\b""").containsMatchIn(normalized)
+        val hasWinnerLabel = Regex("""\bwinner\b""").containsMatchIn(normalized) || normalized.contains("winning bidder")
         val hasCompletedAuctionMarker = normalized.contains("auction ended") ||
             hasWinnerLabel || normalized.contains("won by") || normalized.contains("sold to") ||
             (normalized.contains("winning bid") && !normalized.contains("current winning bid") && hasWinnerLabel)
