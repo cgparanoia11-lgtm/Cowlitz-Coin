@@ -302,7 +302,7 @@ private fun PendingScreen(dao: CowlitzDao) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Pending sales review", style = MaterialTheme.typography.titleLarge)
-        Text("Confirm a record to include it in sales totals, or discard it.")
+        Text("Review the username, item, and winning price. Confirm or discard each sale.")
         Spacer(Modifier.height(10.dp))
         if (pending.isEmpty()) Text("Nothing waiting for review.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -312,22 +312,13 @@ private fun PendingScreen(dao: CowlitzDao) {
                 }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(item.description, style = MaterialTheme.typography.titleMedium)
-                        Text("${item.platform} • ${if (item.soldPriceCents > 0) money(item.soldPriceCents) else "Price not detected"}")
-                        OutlinedTextField(value = priceDraft, onValueChange = { priceDraft = it }, label = { Text("Sale price ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedButton(enabled = (parseCents(priceDraft) ?: 0L) > 0, onClick = { scope.launch { dao.updatePendingSalePrice(item.id, parseCents(priceDraft) ?: 0L) } }) { Text("Save price") }
-                        if (item.saleType != "MANUAL") Text(if (item.saleType == "SURPRISE_SET") "Sale type: Surprise Set" else "Sale type: Regular auction")
-                        if (item.buyer.isNotBlank()) Text("Buyer: ${item.buyer}")
-                        val evidence = remember(item.screenshotPath) {
-                            item.screenshotPath?.let { path -> BitmapFactory.decodeFile(path)?.asImageBitmap() }
-                        }
-                        if (evidence != null) {
-                            Image(
-                                bitmap = evidence,
-                                contentDescription = "TikTok sale capture evidence",
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
-                                contentScale = ContentScale.Fit
-                            )
+                        Text("Item: ${item.description}", style = MaterialTheme.typography.titleMedium)
+                        Text("Username: ${item.buyer.ifBlank { "Not detected" }}")
+                        OutlinedTextField(value = priceDraft, onValueChange = { priceDraft = it },
+                            label = { Text("Winning price ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(enabled = (parseCents(priceDraft) ?: 0L) > 0,
+                            onClick = { scope.launch { dao.updatePendingSalePrice(item.id, parseCents(priceDraft) ?: 0L) } }) {
+                            Text("Save price")
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
@@ -345,7 +336,6 @@ private fun PendingScreen(dao: CowlitzDao) {
         }
     }
 }
-
 @Composable
 private fun HistoryScreen(dao: CowlitzDao) {
     val sales by dao.observeSales().collectAsState(initial = emptyList())
