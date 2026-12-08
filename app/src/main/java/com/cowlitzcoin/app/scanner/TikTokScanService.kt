@@ -235,9 +235,12 @@ class TikTokScanService : Service() {
             normalized.contains("auction ended") ||
             normalized.contains("sold to") ||
             normalized.contains("won by") ||
-            normalized.contains("surprise set") ||
-            normalized.contains("item revealed") ||
-            normalized.contains("assigned item")
+            normalized.contains("order failed") ||
+            normalized.contains("payment failed") ||
+            normalized.contains("failed order") ||
+            normalized.contains("cancelled") ||
+            normalized.contains("canceled") ||
+            normalized.contains("declined")
         if (!hasSaleMarker) {
             consecutiveNoWinScans++
             if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
