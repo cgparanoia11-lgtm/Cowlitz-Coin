@@ -84,6 +84,13 @@ private fun CowlitzApp(dao: CowlitzDao) {
             when (screen) {
                 Screen.Dashboard -> DashboardScreen(
                     dao,
+                    onOpenOverlay = {
+                        if (Settings.canDrawOverlays(context)) {
+                            context.startService(Intent(context, TikTokScanService::class.java).setAction(TikTokScanService.ACTION_SHOW_OVERLAY))
+                        } else {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName)))
+                        }
+                    },
                     onStartTikTokScan = { captureLauncher.launch(projectionManager.createScreenCaptureIntent()) },
                     onStopTikTokScan = { context.stopService(Intent(context, TikTokScanService::class.java)) }
                 )
@@ -104,7 +111,7 @@ private fun parseCents(value: String): Long? =
         ?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
 
 @Composable
-private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
+private fun DashboardScreen(dao: CowlitzDao, onOpenOverlay: () -> Unit, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
     val revenue by dao.observeRevenueCents().collectAsState(initial = 0L)
     val profit by dao.observeProfitCents().collectAsState(initial = 0L)
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
@@ -115,11 +122,12 @@ private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onSt
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("TikTok live scanner", style = MaterialTheme.typography.titleMedium)
-                Text("Scans only the bottom third of your screen. Possible sales are saved to Pending Review with a local screenshot.")
+                Text("The scanner checks only the bottom 1.5 inches for auction wins. Open the overlay separately; scanning can only be started here.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onStartTikTokScan, modifier = Modifier.weight(1f)) { Text("Start scanning") }
-                    OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.weight(1f)) { Text("Stop") }
+                    OutlinedButton(onClick = onOpenOverlay, modifier = Modifier.weight(1f)) { Text("Open Overlay") }
+                    Button(onClick = onStartTikTokScan, modifier = Modifier.weight(1f)) { Text("Start Scanning") }
                 }
+                OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Stop Scanning") }
             }
         }
         MetricCard("Total sales", money(revenue))
