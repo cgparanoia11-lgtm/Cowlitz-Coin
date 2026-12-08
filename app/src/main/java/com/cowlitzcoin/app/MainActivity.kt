@@ -52,6 +52,11 @@ private enum class Screen(val label: String) {
 @Composable
 private fun CowlitzApp(dao: CowlitzDao) {
     val context = LocalContext.current
+    LaunchedEffect(dao) {
+        if (dao.getActiveSession() == null) {
+            dao.insertSession(Session(id = "session_initial", name = "First Session"))
+        }
+    }
     val projectionManager = remember { context.getSystemService(MediaProjectionManager::class.java) }
     val captureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
