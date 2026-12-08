@@ -1,6 +1,8 @@
 package com.cowlitzcoin.app
 
-import android.os.Bundle\nimport android.net.Uri\nimport android.provider.Settings
+import android.os.Bundle
+import android.net.Uri
+import android.provider.Settings
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
