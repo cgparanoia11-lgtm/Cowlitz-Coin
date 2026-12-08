@@ -37,7 +37,7 @@ data class PendingSale(
     val capturedAt: Long = System.currentTimeMillis(),
     val sourceNote: String = "",
     val screenshotPath: String? = null,
-    val detectionKey: String = ""
+    @androidx.room.ColumnInfo(defaultValue = "''") val detectionKey: String = ""
 )
 
 @Entity(tableName = "detected_events")
