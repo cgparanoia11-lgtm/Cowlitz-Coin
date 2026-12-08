@@ -47,7 +47,7 @@ interface CowlitzDao {
 
 @Database(
     entities = [InventoryItem::class, Sale::class, PendingSale::class, DetectionRecord::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class CowlitzDatabase : RoomDatabase() {
@@ -61,6 +61,12 @@ abstract class CowlitzDatabase : RoomDatabase() {
                 database.execSQL("CREATE TABLE IF NOT EXISTS detected_events (detectionKey TEXT NOT NULL PRIMARY KEY, detectedAt INTEGER NOT NULL)")
             }
         }
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE sales ADD COLUMN saleType TEXT NOT NULL DEFAULT 'MANUAL'")
+                database.execSQL("ALTER TABLE pending_sales ADD COLUMN saleType TEXT NOT NULL DEFAULT 'MANUAL'")
+            }
+        }
         @Volatile private var INSTANCE: CowlitzDatabase? = null
 
         fun get(context: Context): CowlitzDatabase =
@@ -69,7 +75,7 @@ abstract class CowlitzDatabase : RoomDatabase() {
                     context.applicationContext,
                     CowlitzDatabase::class.java,
                     "cowlitz_coin.db"
-                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
             }
     }
 }
