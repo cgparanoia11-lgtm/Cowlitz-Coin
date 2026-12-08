@@ -49,13 +49,19 @@ interface CowlitzDao {
     fun observeSales(): Flow<List<Sale>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun addSale(sale: Sale)
+    suspend fun addSale(sale: Sale): Long
+
+    @Query("UPDATE sales SET itemScreenshotPath = :path WHERE id = :id")
+    suspend fun updateSaleItemScreenshotPath(id: Long, path: String)
 
     @Query("SELECT * FROM pending_sales ORDER BY capturedAt DESC")
     fun observePendingSales(): Flow<List<PendingSale>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun addPendingSale(sale: PendingSale)
+    suspend fun addPendingSale(sale: PendingSale): Long
+
+    @Query("UPDATE pending_sales SET itemScreenshotPath = :path WHERE id = :id")
+    suspend fun updatePendingSaleItemScreenshotPath(id: Long, path: String)
 
     @Query("DELETE FROM pending_sales WHERE id = :id")
     suspend fun deletePendingSale(id: Long)

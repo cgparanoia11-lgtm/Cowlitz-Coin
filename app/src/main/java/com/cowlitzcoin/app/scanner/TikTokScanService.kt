@@ -40,12 +40,14 @@ import com.cowlitzcoin.app.data.PendingSale
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
@@ -63,6 +65,8 @@ class TikTokScanService : Service() {
         private const val CHANNEL_ID = "tiktok_screen_scanner"
         private const val NOTIFICATION_ID = 4201
         private const val FRAME_INTERVAL_MS = 2200L
+        private const val ITEM_FRAME_INTERVAL_MS = 700L
+        private const val ITEM_CAPTURE_TIMEOUT_MS = 22000L
         private const val WIN_REARM_MISSES = 2
     }
 
@@ -73,6 +77,14 @@ class TikTokScanService : Service() {
     private var workerThread: HandlerThread? = null
     private var workerHandler: Handler? = null
     private var lastFrameAt = 0L
+    private var lastItemFrameAt = 0L
+    private var lastItemSample: Bitmap? = null
+    private var lastItemMotionAt = 0L
+    @Volatile private var pendingItemCapture: CompletableDeferred<ByteArray?>? = null
+    @Volatile private var itemCaptureStartedAt = 0L
+    @Volatile private var itemCaptureSawMotion = false
+    @Volatile private var itemCaptureStableFrames = 0
+    @Volatile private var itemCaptureLastMotionAt = 0L
     private val processing = AtomicBoolean(false)
     private var winEventLatched = false
     private var consecutiveNoWinScans = 0
@@ -164,22 +176,21 @@ class TikTokScanService : Service() {
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader?.setOnImageAvailableListener({ reader ->
             val now = SystemClock.elapsedRealtime()
-            if (!trackingActive || now - lastFrameAt < FRAME_INTERVAL_MS || !processing.compareAndSet(false, true)) {
+            if (!trackingActive || now - lastItemFrameAt < ITEM_FRAME_INTERVAL_MS) {
                 reader.acquireLatestImage()?.close()
                 return@setOnImageAvailableListener
             }
-            lastFrameAt = now
-            val image = reader.acquireLatestImage()
-            if (image == null) {
-                processing.set(false)
-                return@setOnImageAvailableListener
-            }
+            lastItemFrameAt = now
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val frameAreas = cropBottomSaleArea(image)
-                if (frameAreas == null) {
-                    processing.set(false)
+                if (frameAreas == null) return@setOnImageAvailableListener
+                monitorItemPresentation(frameAreas.second, now)
+                if (now - lastFrameAt >= FRAME_INTERVAL_MS && processing.compareAndSet(false, true)) {
+                    lastFrameAt = now
+                    recognizeBottomArea(frameAreas.first)
                 } else {
-                    recognizeBottomArea(frameAreas.first, frameAreas.second)
+                    frameAreas.first.recycle()
                 }
             } catch (_: Exception) {
                 processing.set(false)
@@ -228,14 +239,75 @@ class TikTokScanService : Service() {
         return crop to itemCrop
     }
 
-    private fun recognizeBottomArea(bitmap: Bitmap, itemBitmap: Bitmap) {
+    private fun recognizeBottomArea(bitmap: Bitmap) {
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap, itemBitmap) }
-            .addOnFailureListener { bitmap.recycle(); itemBitmap.recycle() }
+            .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap) }
+            .addOnFailureListener { bitmap.recycle() }
             .addOnCompleteListener { processing.set(false) }
     }
 
-    private fun handleRecognizedText(rawText: String, bitmap: Bitmap, itemBitmap: Bitmap) {
+    private fun beginItemCapture(): CompletableDeferred<ByteArray?> {
+        pendingItemCapture?.complete(null)
+        val capture = CompletableDeferred<ByteArray?>()
+        pendingItemCapture = capture
+        val now = SystemClock.elapsedRealtime()
+        itemCaptureStartedAt = now
+        itemCaptureSawMotion = lastItemMotionAt > 0L && now - lastItemMotionAt < 4000L
+        itemCaptureStableFrames = 0
+        itemCaptureLastMotionAt = lastItemMotionAt
+        return capture
+    }
+
+    // Motion followed by a short stable period is used as a practical proxy for
+    // the streamer moving an item into view and holding it up.
+    private fun monitorItemPresentation(bitmap: Bitmap, now: Long) {
+        val sample = Bitmap.createScaledBitmap(bitmap, 48, 48, false)
+        val previous = lastItemSample
+        var motionScore = 0f
+        if (previous != null) {
+            val before = IntArray(48 * 48)
+            val after = IntArray(48 * 48)
+            previous.getPixels(before, 0, 48, 0, 0, 48, 48)
+            sample.getPixels(after, 0, 48, 0, 0, 48, 48)
+            var changed = 0
+            for (i in before.indices) {
+                val a = before[i]
+                val b = after[i]
+                val delta = (kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
+                    kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
+                    kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))) / 3
+                if (delta > 34) changed++
+            }
+            motionScore = changed.toFloat() / before.size
+        }
+        previous?.recycle()
+        lastItemSample = sample
+
+        val capture = pendingItemCapture
+        if (capture != null) {
+            if (now - itemCaptureStartedAt >= ITEM_CAPTURE_TIMEOUT_MS) {
+                capture.complete(null)
+                pendingItemCapture = null
+                return
+            }
+            if (motionScore >= 0.025f) {
+                itemCaptureSawMotion = true
+                itemCaptureLastMotionAt = now
+                itemCaptureStableFrames = 0
+            } else if (itemCaptureSawMotion && now - itemCaptureLastMotionAt >= 650L) {
+                itemCaptureStableFrames++
+                if (itemCaptureStableFrames >= 2 && now - itemCaptureStartedAt >= 1800L) {
+                    val output = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
+                    capture.complete(output.toByteArray())
+                    pendingItemCapture = null
+                }
+            }
+        }
+        if (motionScore >= 0.025f) lastItemMotionAt = now
+    }
+
+    private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
 
@@ -260,13 +332,11 @@ class TikTokScanService : Service() {
             consecutiveNoWinScans++
             if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
             bitmap.recycle()
-            itemBitmap.recycle()
             return
         }
         consecutiveNoWinScans = 0
         if (winEventLatched) {
             bitmap.recycle()
-            itemBitmap.recycle()
             return
         }
 
@@ -313,10 +383,7 @@ class TikTokScanService : Service() {
         bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
         bitmap.recycle()
         val screenshotBytes = output.toByteArray()
-        val itemOutput = ByteArrayOutputStream()
-        itemBitmap.compress(Bitmap.CompressFormat.JPEG, 90, itemOutput)
-        itemBitmap.recycle()
-        val itemScreenshotBytes = itemOutput.toByteArray()
+        val itemCapture = beginItemCapture()
 
         // Display only the sale fields, never the raw OCR transcript.
         Handler(mainLooper).post {
@@ -346,7 +413,7 @@ class TikTokScanService : Service() {
             // Buyer and item are optional when the completed marker and winning price are clear.
             val needsReview = failedOrder || !completedSale || cents <= 0L
             if (needsReview) {
-                dao.addPendingSale(
+                val pendingId = dao.addPendingSale(
                     PendingSale(
                         description = description,
                         buyer = buyer,
@@ -359,14 +426,20 @@ class TikTokScanService : Service() {
                             else -> "Winning price could not be identified"
                         },
                         screenshotPath = screenshot.absolutePath,
-                        itemScreenshotPath = itemScreenshotPath,
+                        itemScreenshotPath = null,
                         detectionKey = detectionKey,
                         saleType = saleType,
                         sessionId = sessionId
                     )
                 )
+                val itemBytes = withTimeoutOrNull(ITEM_CAPTURE_TIMEOUT_MS) { itemCapture.await() }
+                if (itemBytes != null) {
+                    val itemFile = File(directory, "item_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg")
+                    withContext(Dispatchers.IO) { itemFile.writeBytes(itemBytes) }
+                    dao.updatePendingSaleItemScreenshotPath(pendingId, itemFile.absolutePath)
+                }
             } else {
-                dao.addSale(
+                val saleId = dao.addSale(
                     com.cowlitzcoin.app.data.Sale(
                         description = description,
                         buyer = buyer,
@@ -374,10 +447,16 @@ class TikTokScanService : Service() {
                         soldPriceCents = cents,
                         saleType = saleType,
                         screenshotPath = screenshot.absolutePath,
-                        itemScreenshotPath = itemScreenshotPath,
+                        itemScreenshotPath = null,
                         sessionId = sessionId
                     )
                 )
+                val itemBytes = withTimeoutOrNull(ITEM_CAPTURE_TIMEOUT_MS) { itemCapture.await() }
+                if (itemBytes != null) {
+                    val itemFile = File(directory, "item_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg")
+                    withContext(Dispatchers.IO) { itemFile.writeBytes(itemBytes) }
+                    dao.updateSaleItemScreenshotPath(saleId, itemFile.absolutePath)
+                }
             }
         }
     }
