@@ -313,6 +313,11 @@ private fun PendingScreen(dao: CowlitzDao) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Item: ${item.description}", style = MaterialTheme.typography.titleMedium)
+                        item.screenshotPath?.let { path ->
+                            val capture = remember(path) { BitmapFactory.decodeFile(path) }
+                            if (capture != null) Image(capture.asImageBitmap(), "Sale screenshot",
+                                Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
+                        }
                         Text("Username: ${item.buyer.ifBlank { "Not detected" }}")
                         OutlinedTextField(value = priceDraft, onValueChange = { priceDraft = it },
                             label = { Text("Winning price ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -362,6 +367,11 @@ private fun SaleRow(sale: Sale) {
             Text("Profit / loss: ${money(sale.soldPriceCents - sale.costCents)}",
                 color = if (sale.soldPriceCents >= sale.costCents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             if (sale.buyer.isNotBlank()) Text("Buyer: ${sale.buyer}", style = MaterialTheme.typography.bodySmall)
+            sale.screenshotPath?.let { path ->
+                val capture = remember(path) { BitmapFactory.decodeFile(path) }
+                if (capture != null) Image(capture.asImageBitmap(), "Sale screenshot",
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
+            }
         }
     }
 }
