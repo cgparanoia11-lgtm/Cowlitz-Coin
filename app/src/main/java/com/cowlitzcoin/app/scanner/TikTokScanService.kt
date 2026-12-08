@@ -228,10 +228,10 @@ class TikTokScanService : Service() {
 
         // Be permissive at the detection stage. This is a viewer-side sales log:
         // uncertain events go to Pending Review rather than being silently discarded.
-        val hasSaleMarker = Regex("""\\bwon\\b""").containsMatchIn(normalized) ||
+        val hasSaleMarker = Regex("""\bwon\b""").containsMatchIn(normalized) ||
             normalized.contains("winning bid") ||
             normalized.contains("winning bidder") ||
-            Regex("""\\bwinner\\b""").containsMatchIn(normalized) ||
+            Regex("""\bwinner\b""").containsMatchIn(normalized) ||
             normalized.contains("auction ended") ||
             normalized.contains("sold to") ||
             normalized.contains("won by") ||
@@ -250,7 +250,7 @@ class TikTokScanService : Service() {
             return
         }
 
-        val priceMatch = Regex("""\\$\\s?\\d{1,3}(?:,\\d{3})*(?:\\.\\d{2})?""").find(normalized)
+        val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
         val cents = priceMatch?.value?.replace("$", "")?.replace(",", "")?.trim()
             ?.toBigDecimalOrNull()?.movePointRight(2)
             ?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
@@ -262,11 +262,11 @@ class TikTokScanService : Service() {
             "surprise set", "assigned item", "item revealed", "sold to", "won by"
         )
         val description = lines.firstOrNull { line ->
-            line.length >= 3 && !Regex("""\\$\\s?\\d""").containsMatchIn(line) &&
+            line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
                 excluded.none { line.lowercase(Locale.US).contains(it) } &&
                 !line.lowercase(Locale.US).contains("remaining")
         }?.take(120) ?: if (normalized.contains("surprise set")) "Surprise Set — item needs review" else "TikTok auction — item needs review"
-        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\\s*(?:is\\s+)?[:\\-]?\\s*@?([A-Za-z0-9_.]{2,32})""")
+        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
         val saleType = if (normalized.contains("surprise set") || normalized.contains("item revealed") || normalized.contains("assigned item")) "SURPRISE_SET" else "REGULAR_AUCTION"
         val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
@@ -434,9 +434,10 @@ class TikTokScanService : Service() {
             refreshOverlayState()
             scope.launch {
                 CowlitzDatabase.get(applicationContext).dao().observePendingSales().collect { entries ->
-                    val latest = entries.take(3).joinToString("\\n") { item ->
-                        val label = item.description.take(26)
-                        "$label  ${moneyText(item.soldPriceCents)}"
+                    val latest = entries.take(3).joinToString("\n") { item ->
+                        val username = item.buyer.ifBlank { "Username not detected" }
+                        val itemName = item.description.take(24)
+                        "$username • $itemName • \${moneyText(item.soldPriceCents)}"
                     }.ifBlank { "Waiting for possible sales…" }
                     Handler(mainLooper).post {
                         pendingOverlayCount = entries.size
