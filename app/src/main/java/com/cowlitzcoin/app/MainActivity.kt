@@ -307,10 +307,15 @@ private fun PendingScreen(dao: CowlitzDao) {
         if (pending.isEmpty()) Text("Nothing waiting for review.")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(pending, key = { it.id }) { item ->
+                var priceDraft by remember(item.id, item.soldPriceCents) {
+                    mutableStateOf(if (item.soldPriceCents > 0) (item.soldPriceCents / 100.0).toString() else "")
+                }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(item.description, style = MaterialTheme.typography.titleMedium)
-                        Text("${item.platform} • ${money(item.soldPriceCents)}")
+                        Text("${item.platform} • ${if (item.soldPriceCents > 0) money(item.soldPriceCents) else "Price not detected"}")
+                        OutlinedTextField(value = priceDraft, onValueChange = { priceDraft = it }, label = { Text("Sale price ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(enabled = (parseCents(priceDraft) ?: 0L) > 0, onClick = { scope.launch { dao.updatePendingSalePrice(item.id, parseCents(priceDraft) ?: 0L) } }) { Text("Save price") }
                         if (item.saleType != "MANUAL") Text(if (item.saleType == "SURPRISE_SET") "Sale type: Surprise Set" else "Sale type: Regular auction")
                         if (item.buyer.isNotBlank()) Text("Buyer: ${item.buyer}")
                         val evidence = remember(item.screenshotPath) {
