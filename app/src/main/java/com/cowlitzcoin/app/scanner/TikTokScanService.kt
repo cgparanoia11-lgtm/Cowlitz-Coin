@@ -175,8 +175,12 @@ class TikTokScanService : Service() {
                 return@setOnImageAvailableListener
             }
             try {
-                val saleArea = cropBottomSaleArea(image)
-                if (saleArea == null) processing.set(false) else recognizeBottomArea(saleArea)
+                val frameAreas = cropBottomSaleArea(image)
+                if (frameAreas == null) {
+                    processing.set(false)
+                } else {
+                    recognizeBottomArea(frameAreas.first, frameAreas.second)
+                }
             } catch (_: Exception) {
                 processing.set(false)
             } finally {
@@ -191,7 +195,7 @@ class TikTokScanService : Service() {
         )
     }
 
-    private fun cropBottomSaleArea(image: Image): Bitmap? {
+    private fun cropBottomSaleArea(image: Image): Pair<Bitmap, Bitmap>? {
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -215,18 +219,23 @@ class TikTokScanService : Service() {
         val right = (normalized.right * image.width).toInt().coerceIn(left + 1, image.width)
         val bottom = (normalized.bottom * image.height).toInt().coerceIn(top + 1, image.height)
         val crop = Bitmap.createBitmap(full, left, top, right - left, bottom - top)
+        // Save a separate crop of the live-video region above the selected sale scan box.
+        val itemLeft = (image.width * 0.04f).toInt().coerceIn(0, image.width - 1)
+        val itemRight = (image.width * 0.96f).toInt().coerceIn(itemLeft + 1, image.width)
+        val itemBottom = maxOf(top, (image.height * 0.55f).toInt()).coerceIn(1, image.height)
+        val itemCrop = Bitmap.createBitmap(full, itemLeft, 0, itemRight - itemLeft, itemBottom)
         full.recycle()
-        return crop
+        return crop to itemCrop
     }
 
-    private fun recognizeBottomArea(bitmap: Bitmap) {
+    private fun recognizeBottomArea(bitmap: Bitmap, itemBitmap: Bitmap) {
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
-            .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap) }
-            .addOnFailureListener { bitmap.recycle() }
+            .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap, itemBitmap) }
+            .addOnFailureListener { bitmap.recycle(); itemBitmap.recycle() }
             .addOnCompleteListener { processing.set(false) }
     }
 
-    private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
+    private fun handleRecognizedText(rawText: String, bitmap: Bitmap, itemBitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
 
@@ -251,11 +260,13 @@ class TikTokScanService : Service() {
             consecutiveNoWinScans++
             if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
             bitmap.recycle()
+            itemBitmap.recycle()
             return
         }
         consecutiveNoWinScans = 0
         if (winEventLatched) {
             bitmap.recycle()
+            itemBitmap.recycle()
             return
         }
 
@@ -302,6 +313,10 @@ class TikTokScanService : Service() {
         bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
         bitmap.recycle()
         val screenshotBytes = output.toByteArray()
+        val itemOutput = ByteArrayOutputStream()
+        itemBitmap.compress(Bitmap.CompressFormat.JPEG, 90, itemOutput)
+        itemBitmap.recycle()
+        val itemScreenshotBytes = itemOutput.toByteArray()
 
         // Display only the sale fields, never the raw OCR transcript.
         Handler(mainLooper).post {
@@ -322,6 +337,12 @@ class TikTokScanService : Service() {
             val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
             val screenshot = File(directory, filename)
             withContext(Dispatchers.IO) { screenshot.writeBytes(screenshotBytes) }
+            val itemFilename = "item_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
+            val itemScreenshot = File(directory, itemFilename)
+            val itemScreenshotPath = runCatching {
+                withContext(Dispatchers.IO) { itemScreenshot.writeBytes(itemScreenshotBytes) }
+                itemScreenshot.absolutePath
+            }.getOrNull()
             // Buyer and item are optional when the completed marker and winning price are clear.
             val needsReview = failedOrder || !completedSale || cents <= 0L
             if (needsReview) {
@@ -338,6 +359,7 @@ class TikTokScanService : Service() {
                             else -> "Winning price could not be identified"
                         },
                         screenshotPath = screenshot.absolutePath,
+                        itemScreenshotPath = itemScreenshotPath,
                         detectionKey = detectionKey,
                         saleType = saleType,
                         sessionId = sessionId
@@ -352,6 +374,7 @@ class TikTokScanService : Service() {
                         soldPriceCents = cents,
                         saleType = saleType,
                         screenshotPath = screenshot.absolutePath,
+                        itemScreenshotPath = itemScreenshotPath,
                         sessionId = sessionId
                     )
                 )

@@ -27,6 +27,7 @@ data class Sale(
     val soldAt: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL",
     val screenshotPath: String? = null,
+    val itemScreenshotPath: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "'session_initial'") val sessionId: String = "session_initial"
 )
 
@@ -40,6 +41,7 @@ data class PendingSale(
     val capturedAt: Long = System.currentTimeMillis(),
     val sourceNote: String = "",
     val screenshotPath: String? = null,
+    val itemScreenshotPath: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "''") val detectionKey: String = "",
     @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL",
     @androidx.room.ColumnInfo(defaultValue = "'session_initial'") val sessionId: String = "session_initial"

@@ -382,11 +382,8 @@ private fun PendingScreen(dao: CowlitzDao) {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Item: ${item.description}", style = MaterialTheme.typography.titleMedium)
-                        item.screenshotPath?.let { path ->
-                            val capture = remember(path) { BitmapFactory.decodeFile(path) }
-                            if (capture != null) Image(capture.asImageBitmap(), "Sale screenshot",
-                                Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
-                        }
+                        EvidenceImage("Transaction screenshot", item.screenshotPath)
+                        EvidenceImage("Actual item photo", item.itemScreenshotPath)
                         Text("Username: ${item.buyer.ifBlank { "Not detected" }}")
                         OutlinedTextField(value = priceDraft, onValueChange = { priceDraft = it },
                             label = { Text("Winning price ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -398,7 +395,8 @@ private fun PendingScreen(dao: CowlitzDao) {
                             Button(onClick = {
                                 scope.launch {
                                     dao.addSale(Sale(description = item.description, buyer = item.buyer, platform = item.platform,
-                                        soldPriceCents = item.soldPriceCents, saleType = item.saleType, screenshotPath = item.screenshotPath, sessionId = item.sessionId))
+                                        soldPriceCents = item.soldPriceCents, saleType = item.saleType, screenshotPath = item.screenshotPath,
+                                        itemScreenshotPath = item.itemScreenshotPath, sessionId = item.sessionId))
                                     dao.deletePendingSale(item.id)
                                 }
                             }) { Text("Confirm") }
@@ -476,6 +474,18 @@ private fun SessionHistoryScreen(dao: CowlitzDao) {
     }
 }
 @Composable
+private fun EvidenceImage(label: String, path: String?) {
+    if (path != null) {
+        val capture = remember(path) { BitmapFactory.decodeFile(path) }
+        if (capture != null) {
+            Text(label, style = MaterialTheme.typography.labelLarge)
+            Image(capture.asImageBitmap(), label,
+                Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
+        }
+    }
+}
+
+@Composable
 private fun SaleRow(sale: Sale) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
@@ -486,11 +496,8 @@ private fun SaleRow(sale: Sale) {
             Text("Profit / loss: ${money(sale.soldPriceCents - sale.costCents)}",
                 color = if (sale.soldPriceCents >= sale.costCents) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             if (sale.buyer.isNotBlank()) Text("Buyer: ${sale.buyer}", style = MaterialTheme.typography.bodySmall)
-            sale.screenshotPath?.let { path ->
-                val capture = remember(path) { BitmapFactory.decodeFile(path) }
-                if (capture != null) Image(capture.asImageBitmap(), "Sale screenshot",
-                    Modifier.fillMaxWidth().heightIn(max = 220.dp), contentScale = ContentScale.Fit)
-            }
+            EvidenceImage("Transaction screenshot", sale.screenshotPath)
+            EvidenceImage("Actual item photo", sale.itemScreenshotPath)
         }
     }
 }

@@ -75,7 +75,7 @@ interface CowlitzDao {
 
 @Database(
     entities = [InventoryItem::class, Sale::class, PendingSale::class, DetectionRecord::class, Session::class],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class CowlitzDatabase : RoomDatabase() {
@@ -108,6 +108,12 @@ abstract class CowlitzDatabase : RoomDatabase() {
                 database.execSQL("INSERT INTO sessions (id, name, startedAt, savedAt, isActive) VALUES ('session_initial', 'First Session', " + System.currentTimeMillis() + ", NULL, 1)")
             }
         }
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE sales ADD COLUMN itemScreenshotPath TEXT")
+                database.execSQL("ALTER TABLE pending_sales ADD COLUMN itemScreenshotPath TEXT")
+            }
+        }
         @Volatile private var INSTANCE: CowlitzDatabase? = null
 
         fun get(context: Context): CowlitzDatabase =
@@ -116,7 +122,7 @@ abstract class CowlitzDatabase : RoomDatabase() {
                     context.applicationContext,
                     CowlitzDatabase::class.java,
                     "cowlitz_coin.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
             }
     }
 }
