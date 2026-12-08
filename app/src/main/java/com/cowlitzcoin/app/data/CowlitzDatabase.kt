@@ -5,6 +5,9 @@ import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -33,6 +36,9 @@ interface CowlitzDao {
     @Query("DELETE FROM pending_sales WHERE id = :id")
     suspend fun deletePendingSale(id: Long)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun registerDetection(record: DetectionRecord): Long
+
     @Query("SELECT COALESCE(SUM(soldPriceCents), 0) FROM sales")
     fun observeRevenueCents(): Flow<Long>
 
@@ -41,14 +47,21 @@ interface CowlitzDao {
 }
 
 @Database(
-    entities = [InventoryItem::class, Sale::class, PendingSale::class],
-    version = 1,
+    entities = [InventoryItem::class, Sale::class, PendingSale::class, DetectionRecord::class],
+    version = 2,
     exportSchema = false
 )
 abstract class CowlitzDatabase : RoomDatabase() {
     abstract fun dao(): CowlitzDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("ALTER TABLE pending_sales ADD COLUMN screenshotPath TEXT")
+                database.execSQL("ALTER TABLE pending_sales ADD COLUMN detectionKey TEXT NOT NULL DEFAULT ''")
+                database.execSQL("CREATE TABLE IF NOT EXISTS detected_events (detectionKey TEXT NOT NULL PRIMARY KEY, detectedAt INTEGER NOT NULL)")
+            }
+        }
         @Volatile private var INSTANCE: CowlitzDatabase? = null
 
         fun get(context: Context): CowlitzDatabase =
@@ -57,7 +70,7 @@ abstract class CowlitzDatabase : RoomDatabase() {
                     context.applicationContext,
                     CowlitzDatabase::class.java,
                     "cowlitz_coin.db"
-                ).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
             }
     }
 }
