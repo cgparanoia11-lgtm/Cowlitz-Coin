@@ -84,6 +84,18 @@ private fun CowlitzApp(dao: CowlitzDao) {
             captureLauncher.launch(projectionManager.createScreenCaptureIntent())
         }
     }
+    val reopenTikTokOverlay = {
+        // The close-overlay action leaves the existing projection service running.
+        // Bring TikTok forward, then ask that same service to recreate its floating controls.
+        val tiktokIntent = context.packageManager.getLaunchIntentForPackage("com.zhiliaoapp.musically")
+        if (tiktokIntent != null) {
+            tiktokIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            context.startActivity(tiktokIntent)
+            context.startService(Intent(context, TikTokScanService::class.java).apply {
+                action = TikTokScanService.ACTION_SHOW_OVERLAY
+            })
+        }
+    }
     var screen by remember { mutableStateOf(Screen.Dashboard) }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Cowlitz Coin") }) },
@@ -112,6 +124,7 @@ private fun CowlitzApp(dao: CowlitzDao) {
                 Screen.Dashboard -> DashboardScreen(
                     dao,
                     onStartTikTokScan = { startTikTokScan() },
+                    onReopenTikTokOverlay = { reopenTikTokOverlay() },
                     onStopTikTokScan = { context.stopService(Intent(context, TikTokScanService::class.java)) }
                 )
                 Screen.Inventory -> InventoryScreen(dao)
@@ -132,7 +145,7 @@ private fun parseCents(value: String): Long? =
         ?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
 
 @Composable
-private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
+private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onReopenTikTokOverlay: () -> Unit, onStopTikTokScan: () -> Unit) {
     val activeSession by dao.observeActiveSession().collectAsState(initial = null)
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
     val allSales by dao.observeSales().collectAsState(initial = emptyList())
@@ -162,6 +175,7 @@ private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onSt
                 Text("TikTok live scanner", style = MaterialTheme.typography.titleMedium)
                 Text("Tap Start Scanning and select TikTok in the screen-capture prompt. The overlay will open with scanning OFF; use its START and STOP buttons when you're ready.")
                 Button(onClick = onStartTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Start Scanning") }
+                OutlinedButton(onClick = onReopenTikTokOverlay, modifier = Modifier.fillMaxWidth()) { Text("Reopen Overlay in TikTok") }
                 OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Stop Scanning") }
             }
         }
