@@ -25,7 +25,8 @@ data class Sale(
     val inventoryItemId: Long? = null,
     val groupId: String? = null,
     val soldAt: Long = System.currentTimeMillis(),
-    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL"
+    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL",
+    val screenshotPath: String? = null
 )
 
 @Entity(tableName = "pending_sales")
