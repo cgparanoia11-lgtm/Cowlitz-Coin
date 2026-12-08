@@ -181,7 +181,9 @@ class TikTokScanService : Service() {
         val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
         buffer.rewind()
         full.copyPixelsFromBuffer(buffer)
-        val cropHeight = (densityDpi * 1.5f).toInt().coerceIn(1, image.height)
+        // Keep the bottom edge fixed while moving the top edge down by 4dp to exclude TikTok's Join/Follow prompts.
+        val topInset = (densityDpi * 4f / 160f).toInt()
+        val cropHeight = ((densityDpi * 1.5f).toInt() - topInset).coerceIn(1, image.height)
         val top = image.height - cropHeight
         val crop = Bitmap.createBitmap(full, 0, top, image.width, cropHeight)
         full.recycle()
@@ -257,7 +259,7 @@ class TikTokScanService : Service() {
                     buyer = buyer,
                     platform = "TikTok",
                     soldPriceCents = cents,
-                    sourceNote = "Detected from the bottom 1.5 inches of the screen",
+                    sourceNote = "Detected from the lower screen scan area (top edge inset 4dp)",
                     screenshotPath = screenshot.absolutePath,
                     detectionKey = detectionKey
                 )
