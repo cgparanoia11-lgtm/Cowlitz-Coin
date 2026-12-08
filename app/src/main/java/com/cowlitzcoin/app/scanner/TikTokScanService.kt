@@ -304,6 +304,7 @@ class TikTokScanService : Service() {
             val dao = CowlitzDatabase.get(applicationContext).dao()
             val inserted = dao.registerDetection(DetectionRecord(detectionKey = detectionKey))
             if (inserted == -1L) return@launch
+            val sessionId = dao.getActiveSession()?.id ?: "session_initial"
             val directory = File(filesDir, "sale-captures").apply { mkdirs() }
             val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
             val screenshot = File(directory, filename)
@@ -325,7 +326,8 @@ class TikTokScanService : Service() {
                         },
                         screenshotPath = screenshot.absolutePath,
                         detectionKey = detectionKey,
-                        saleType = saleType
+                        saleType = saleType,
+                        sessionId = sessionId
                     )
                 )
             } else {
@@ -336,7 +338,8 @@ class TikTokScanService : Service() {
                         platform = "TikTok",
                         soldPriceCents = cents,
                         saleType = saleType,
-                        screenshotPath = screenshot.absolutePath
+                        screenshotPath = screenshot.absolutePath,
+                        sessionId = sessionId
                     )
                 )
             }

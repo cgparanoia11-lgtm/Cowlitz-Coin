@@ -32,6 +32,9 @@ import com.cowlitzcoin.app.scanner.TikTokScanService
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
+import java.util.UUID
+import java.text.SimpleDateFormat
+import java.util.Date
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,7 +45,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private enum class Screen(val label: String) {
-    Dashboard("Home"), Inventory("Inventory"), NewSale("Add Sale"), Pending("Review"), History("History")
+    Dashboard("Home"), Inventory("Inventory"), NewSale("Add Sale"), Pending("Review"), History("History"), Sessions("Sessions")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +94,7 @@ private fun CowlitzApp(dao: CowlitzDao) {
                             Screen.NewSale -> "+"
                             Screen.Pending -> "◷"
                             Screen.History -> "≡"
+                            Screen.Sessions -> "◷"
                         }) },
                         label = { Text(item.label) }
                     )
@@ -109,6 +113,7 @@ private fun CowlitzApp(dao: CowlitzDao) {
                 Screen.NewSale -> NewSaleScreen(dao)
                 Screen.Pending -> PendingScreen(dao)
                 Screen.History -> HistoryScreen(dao)
+                Screen.Sessions -> SessionHistoryScreen(dao)
             }
         }
     }
@@ -123,13 +128,30 @@ private fun parseCents(value: String): Long? =
 
 @Composable
 private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
-    val revenue by dao.observeRevenueCents().collectAsState(initial = 0L)
-    val profit by dao.observeProfitCents().collectAsState(initial = 0L)
+    val activeSession by dao.observeActiveSession().collectAsState(initial = null)
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
-    val sales by dao.observeSales().collectAsState(initial = emptyList())
-    val pending by dao.observePendingSales().collectAsState(initial = emptyList())
+    val allSales by dao.observeSales().collectAsState(initial = emptyList())
+    val allPending by dao.observePendingSales().collectAsState(initial = emptyList())
+    val sales = allSales.filter { it.sessionId == activeSession?.id }
+    val pending = allPending.filter { it.sessionId == activeSession?.id }
+    val revenue = sales.sumOf { it.soldPriceCents }
+    val profit = sales.sumOf { it.soldPriceCents - it.costCents }
+    val scope = rememberCoroutineScope()
+    var showNewSessionConfirm by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Your sales at a glance", style = MaterialTheme.typography.titleLarge)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Current session", style = MaterialTheme.typography.titleMedium)
+                Text(activeSession?.name ?: "Starting session…")
+                activeSession?.savedAt?.let { Text("Saved ${SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(it))}", style = MaterialTheme.typography.bodySmall) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { scope.launch { dao.saveActiveSession() } }, enabled = activeSession != null) { Text("Save Session") }
+                    Button(onClick = { showNewSessionConfirm = true }) { Text("Start New Session") }
+                }
+                Text("Starting a new session saves the current sales and pending reviews, then gives you a clean session.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("TikTok live scanner", style = MaterialTheme.typography.titleMedium)
@@ -147,6 +169,22 @@ private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onSt
         Text("Recent sales", style = MaterialTheme.typography.titleMedium)
         if (sales.isEmpty()) Text("No completed sales yet. Add a sale or send one to Review first.")
         sales.take(5).forEach { SaleRow(it) }
+    }
+    if (showNewSessionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showNewSessionConfirm = false },
+            title = { Text("Start a new session?") },
+            text = { Text("The current session, including completed sales and pending reviews, will be saved in Sessions. Your new session will start empty.") },
+            confirmButton = { Button(onClick = {
+                scope.launch {
+                    val now = System.currentTimeMillis()
+                    val label = "Session " + SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(now))
+                    dao.startNewSession(Session(id = UUID.randomUUID().toString(), name = label, startedAt = now))
+                    showNewSessionConfirm = false
+                }
+            }) { Text("Save & Start New") } },
+            dismissButton = { TextButton(onClick = { showNewSessionConfirm = false }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -225,6 +263,7 @@ private fun AddInventoryDialog(dao: CowlitzDao, onDismiss: () -> Unit) {
 @Composable
 private fun NewSaleScreen(dao: CowlitzDao) {
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
+    val activeSession by dao.observeActiveSession().collectAsState(initial = null)
     var description by remember { mutableStateOf("") }
     var buyer by remember { mutableStateOf("") }
     var price by remember { mutableStateOf("") }
@@ -273,7 +312,7 @@ private fun NewSaleScreen(dao: CowlitzDao) {
             onClick = {
                 scope.launch {
                     dao.addSale(Sale(description = description.trim(), buyer = buyer.trim(), platform = platform,
-                        soldPriceCents = parseCents(price) ?: 0, costCents = parseCents(cost) ?: 0, inventoryItemId = selectedItem))
+                        soldPriceCents = parseCents(price) ?: 0, costCents = parseCents(cost) ?: 0, inventoryItemId = selectedItem, sessionId = activeSession?.id ?: "session_initial"))
                     description = ""; buyer = ""; price = ""; cost = ""; selectedItem = null
                     message = "Sale saved to history."
                 }
@@ -285,7 +324,7 @@ private fun NewSaleScreen(dao: CowlitzDao) {
             onClick = {
                 scope.launch {
                     dao.addPendingSale(PendingSale(description = description.trim(), buyer = buyer.trim(), platform = platform,
-                        soldPriceCents = parseCents(price) ?: 0))
+                        soldPriceCents = parseCents(price) ?: 0, sessionId = activeSession?.id ?: "session_initial"))
                     description = ""; buyer = ""; price = ""; cost = ""; selectedItem = null
                     message = "Sale sent to Pending Review."
                 }
@@ -298,7 +337,9 @@ private fun NewSaleScreen(dao: CowlitzDao) {
 
 @Composable
 private fun PendingScreen(dao: CowlitzDao) {
-    val pending by dao.observePendingSales().collectAsState(initial = emptyList())
+    val allPending by dao.observePendingSales().collectAsState(initial = emptyList())
+    val activeSession by dao.observeActiveSession().collectAsState(initial = null)
+    val pending = allPending.filter { it.sessionId == activeSession?.id }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Pending sales review", style = MaterialTheme.typography.titleLarge)
@@ -329,7 +370,7 @@ private fun PendingScreen(dao: CowlitzDao) {
                             Button(onClick = {
                                 scope.launch {
                                     dao.addSale(Sale(description = item.description, buyer = item.buyer, platform = item.platform,
-                                        soldPriceCents = item.soldPriceCents, saleType = item.saleType))
+                                        soldPriceCents = item.soldPriceCents, saleType = item.saleType, screenshotPath = item.screenshotPath, sessionId = item.sessionId))
                                     dao.deletePendingSale(item.id)
                                 }
                             }) { Text("Confirm") }
@@ -343,8 +384,10 @@ private fun PendingScreen(dao: CowlitzDao) {
 }
 @Composable
 private fun HistoryScreen(dao: CowlitzDao) {
-    val sales by dao.observeSales().collectAsState(initial = emptyList())
-    val profit by dao.observeProfitCents().collectAsState(initial = 0L)
+    val allSales by dao.observeSales().collectAsState(initial = emptyList())
+    val activeSession by dao.observeActiveSession().collectAsState(initial = null)
+    val sales = allSales.filter { it.sessionId == activeSession?.id }
+    val profit = sales.sumOf { it.soldPriceCents - it.costCents }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("Sales history", style = MaterialTheme.typography.titleLarge)
         Text("Total realized profit / loss: ${money(profit)}")
@@ -356,6 +399,54 @@ private fun HistoryScreen(dao: CowlitzDao) {
     }
 }
 
+@Composable
+private fun SessionHistoryScreen(dao: CowlitzDao) {
+    val sessions by dao.observeSessions().collectAsState(initial = emptyList())
+    val sales by dao.observeSales().collectAsState(initial = emptyList())
+    val pending by dao.observePendingSales().collectAsState(initial = emptyList())
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    val selected = sessions.firstOrNull { it.id == selectedId }
+    val selectedSales = sales.filter { it.sessionId == selectedId }
+    val selectedPending = pending.filter { it.sessionId == selectedId }
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Saved sessions", style = MaterialTheme.typography.titleLarge)
+        Text("Each session keeps its own completed sales and pending reviews.")
+        Spacer(Modifier.height(10.dp))
+        if (sessions.isEmpty()) Text("No saved sessions yet.")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(sessions, key = { it.id }) { session ->
+                val sessionSales = sales.filter { it.sessionId == session.id }
+                val revenue = sessionSales.sumOf { it.soldPriceCents }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(session.name, style = MaterialTheme.typography.titleMedium)
+                        Text("${sessionSales.size} completed sales • ${money(revenue)} • ${pending.count { it.sessionId == session.id }} pending")
+                        Text(if (session.isActive) "Current session" else if (session.savedAt != null) "Saved" else "Archived", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { selectedId = if (selectedId == session.id) null else session.id }) {
+                            Text(if (selectedId == session.id) "Hide details" else "View session")
+                        }
+                    }
+                }
+            }
+        }
+        if (selected != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(selected.name, style = MaterialTheme.typography.titleLarge)
+            Text("Completed sales")
+            if (selectedSales.isEmpty()) Text("No completed sales in this session.")
+            selectedSales.forEach { SaleRow(it) }
+            Text("Pending review: ${selectedPending.size}", style = MaterialTheme.typography.titleMedium)
+            selectedPending.forEach { item ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(item.description, style = MaterialTheme.typography.titleMedium)
+                        Text("Buyer: ${item.buyer.ifBlank { "Not detected" }} • Price: ${if (item.soldPriceCents > 0) money(item.soldPriceCents) else "Unknown"}")
+                    }
+                }
+            }
+        }
+    }
+}
 @Composable
 private fun SaleRow(sale: Sale) {
     Card(Modifier.fillMaxWidth()) {

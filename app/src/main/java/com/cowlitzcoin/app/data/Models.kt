@@ -26,7 +26,8 @@ data class Sale(
     val groupId: String? = null,
     val soldAt: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL",
-    val screenshotPath: String? = null
+    val screenshotPath: String? = null,
+    @androidx.room.ColumnInfo(defaultValue = "'session_initial'") val sessionId: String = "session_initial"
 )
 
 @Entity(tableName = "pending_sales")
@@ -40,7 +41,17 @@ data class PendingSale(
     val sourceNote: String = "",
     val screenshotPath: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "''") val detectionKey: String = "",
-    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL"
+    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL",
+    @androidx.room.ColumnInfo(defaultValue = "'session_initial'") val sessionId: String = "session_initial"
+)
+
+@Entity(tableName = "sessions")
+data class Session(
+    @PrimaryKey val id: String,
+    val name: String,
+    val startedAt: Long = System.currentTimeMillis(),
+    val savedAt: Long? = null,
+    val isActive: Boolean = true
 )
 
 @Entity(tableName = "detected_events")

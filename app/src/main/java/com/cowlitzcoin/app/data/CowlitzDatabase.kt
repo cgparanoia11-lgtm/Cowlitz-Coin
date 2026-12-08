@@ -10,6 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -19,6 +20,30 @@ interface CowlitzDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addInventoryItem(item: InventoryItem)
+
+    @Query("SELECT * FROM sessions WHERE isActive = 1 LIMIT 1")
+    fun observeActiveSession(): Flow<Session?>
+
+    @Query("SELECT * FROM sessions ORDER BY startedAt DESC")
+    fun observeSessions(): Flow<List<Session>>
+
+    @Query("SELECT * FROM sessions WHERE isActive = 1 LIMIT 1")
+    suspend fun getActiveSession(): Session?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSession(session: Session)
+
+    @Query("UPDATE sessions SET savedAt = :savedAt WHERE isActive = 1")
+    suspend fun saveActiveSession(savedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE sessions SET isActive = 0, savedAt = COALESCE(savedAt, :savedAt) WHERE isActive = 1")
+    suspend fun closeActiveSession(savedAt: Long)
+
+    @Transaction
+    suspend fun startNewSession(session: Session) {
+        closeActiveSession(session.startedAt)
+        insertSession(session)
+    }
 
     @Query("SELECT * FROM sales ORDER BY soldAt DESC")
     fun observeSales(): Flow<List<Sale>>
@@ -49,8 +74,8 @@ interface CowlitzDao {
 }
 
 @Database(
-    entities = [InventoryItem::class, Sale::class, PendingSale::class, DetectionRecord::class],
-    version = 4,
+    entities = [InventoryItem::class, Sale::class, PendingSale::class, DetectionRecord::class, Session::class],
+    version = 5,
     exportSchema = false
 )
 abstract class CowlitzDatabase : RoomDatabase() {
@@ -75,6 +100,14 @@ abstract class CowlitzDatabase : RoomDatabase() {
                 database.execSQL("ALTER TABLE sales ADD COLUMN screenshotPath TEXT")
             }
         }
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL("CREATE TABLE IF NOT EXISTS sessions (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, startedAt INTEGER NOT NULL, savedAt INTEGER, isActive INTEGER NOT NULL)")
+                database.execSQL("ALTER TABLE sales ADD COLUMN sessionId TEXT NOT NULL DEFAULT 'session_initial'")
+                database.execSQL("ALTER TABLE pending_sales ADD COLUMN sessionId TEXT NOT NULL DEFAULT 'session_initial'")
+                database.execSQL("INSERT INTO sessions (id, name, startedAt, savedAt, isActive) VALUES ('session_initial', 'First Session', " + System.currentTimeMillis() + ", NULL, 1)")
+            }
+        }
         @Volatile private var INSTANCE: CowlitzDatabase? = null
 
         fun get(context: Context): CowlitzDatabase =
@@ -83,7 +116,7 @@ abstract class CowlitzDatabase : RoomDatabase() {
                     context.applicationContext,
                     CowlitzDatabase::class.java,
                     "cowlitz_coin.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
             }
     }
 }
