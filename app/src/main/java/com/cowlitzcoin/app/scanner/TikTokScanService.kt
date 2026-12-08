@@ -217,14 +217,7 @@ class TikTokScanService : Service() {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
 
-        // Show what OCR actually sees so a blank crop/capture failure is immediately visible.
-        Handler(mainLooper).post {
-            overlayLog?.text = if (normalized.isBlank()) {
-                "OCR: no text found in scan area."
-            } else {
-                "OCR: " + normalized.take(220)
-            }
-        }
+        // Raw OCR stays internal; unrelated TikTok text is never shown in the overlay.
 
         // Be permissive at the detection stage. This is a viewer-side sales log:
         // uncertain events go to Pending Review rather than being silently discarded.
@@ -297,6 +290,16 @@ class TikTokScanService : Service() {
         bitmap.recycle()
         val screenshotBytes = output.toByteArray()
 
+        // Display only the sale fields, never the raw OCR transcript.
+        Handler(mainLooper).post {
+            val displayFields = listOf(
+                buyer.takeIf { it.isNotBlank() },
+                description.takeIf { it != "Item not identified" },
+                cents.takeIf { it > 0L }?.let { moneyText(it) }
+            ).filterNotNull()
+            overlayLog?.text = displayFields.joinToString(" • ").ifBlank { "Sale needs review" }
+        }
+
         scope.launch {
             val dao = CowlitzDatabase.get(applicationContext).dao()
             val inserted = dao.registerDetection(DetectionRecord(detectionKey = detectionKey))
@@ -305,7 +308,8 @@ class TikTokScanService : Service() {
             val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
             val screenshot = File(directory, filename)
             withContext(Dispatchers.IO) { screenshot.writeBytes(screenshotBytes) }
-            val needsReview = failedOrder || !completedSale || buyer.isBlank() || cents <= 0L
+            // Buyer and item are optional when the completed marker and winning price are clear.
+            val needsReview = failedOrder || !completedSale || cents <= 0L
             if (needsReview) {
                 dao.addPendingSale(
                     PendingSale(
@@ -390,7 +394,7 @@ class TikTokScanService : Service() {
             text = "Scanning is off. Tap START when ready."
             setTextColor(Color.WHITE)
             textSize = 11f
-            maxLines = 5
+            maxLines = 2
         }
         controls.addView(startButton, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
             marginEnd = dp(5)
@@ -471,15 +475,10 @@ class TikTokScanService : Service() {
             refreshOverlayState()
             scope.launch {
                 CowlitzDatabase.get(applicationContext).dao().observePendingSales().collect { entries ->
-                    val latest = entries.take(3).joinToString("\n") { item ->
-                        val username = item.buyer.ifBlank { "Username not detected" }
-                        val itemName = item.description.take(24)
-                        "$username • $itemName • \${moneyText(item.soldPriceCents)}"
-                    }.ifBlank { "Waiting for possible sales…" }
                     Handler(mainLooper).post {
                         pendingOverlayCount = entries.size
                         refreshOverlayState()
-                        overlayLog?.text = latest
+                    }
                     }
                 }
             }
@@ -683,7 +682,7 @@ class TikTokScanService : Service() {
 
     private fun refreshOverlayState() {
         val state = if (trackingActive) "SCANNING" else "SCANNER OFF"
-        overlayHeader?.text = "● Cowlitz Coin  •  $state  •  $pendingOverlayCount pending"
+        overlayHeader?.text = "● Cowlitz Coin  •  $state"
     }
 
     private fun moneyText(cents: Long): String =
