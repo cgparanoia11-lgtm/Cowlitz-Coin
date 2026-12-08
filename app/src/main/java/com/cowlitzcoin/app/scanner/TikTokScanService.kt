@@ -2,7 +2,7 @@ package com.cowlitzcoin.app.scanner
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service
+import android.app.Service\nimport android.graphics.Color\nimport android.graphics.Typeface\nimport android.graphics.drawable.GradientDrawable\nimport android.net.Uri\nimport android.provider.Settings\nimport android.view.Gravity\nimport android.view.MotionEvent\nimport android.view.View\nimport android.view.WindowManager\nimport android.widget.LinearLayout\nimport android.widget.TextView
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -55,6 +55,12 @@ class TikTokScanService : Service() {
     private var lastFrameAt = 0L
     private val processing = AtomicBoolean(false)
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private var overlayManager: WindowManager? = null
+    private var overlayRoot: LinearLayout? = null
+    private var overlayHeader: TextView? = null
+    private var overlayLog: TextView? = null
+    private var overlayExpanded = true
+    private var overlayParams: WindowManager.LayoutParams? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -87,7 +93,7 @@ class TikTokScanService : Service() {
         }
 
         try {
-            beginProjection(resultCode, resultData)
+            beginProjection(resultCode, resultData)\n            showFloatingOverlay()
         } catch (_: Exception) {
             stopSelf()
         }
@@ -215,6 +221,115 @@ class TikTokScanService : Service() {
         }
     }
 
+
+    private fun showFloatingOverlay() {
+        if (!Settings.canDrawOverlays(this) || overlayRoot != null) return
+        overlayManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(9))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(28, 31, 36))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.rgb(82, 190, 130))
+            }
+        }
+        val header = TextView(this).apply {
+            text = "● Cowlitz Coin  •  SCANNING"
+            setTextColor(Color.rgb(135, 235, 170))
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, dp(5))
+        }
+        val log = TextView(this).apply {
+            text = "Waiting for possible sales…"
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            maxLines = 5
+        }
+        root.addView(header)
+        root.addView(log)
+        val params = WindowManager.LayoutParams(
+            dp(220), WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(10)
+            y = dp(130)
+        }
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        header.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX; downY = event.rawY
+                    startX = params.x; startY = params.y; moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > dp(5)) moved = true
+                    params.x = (startX - dx).coerceAtLeast(0)
+                    params.y = (startY + dy).coerceAtLeast(0)
+                    runCatching { overlayManager?.updateViewLayout(root, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        overlayExpanded = !overlayExpanded
+                        log.visibility = if (overlayExpanded) View.VISIBLE else View.GONE
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+        root.setOnClickListener {
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (launch != null) startActivity(launch)
+        }
+        try {
+            overlayManager?.addView(root, params)
+            overlayRoot = root
+            overlayHeader = header
+            overlayLog = log
+            scope.launch {
+                CowlitzDatabase.get(applicationContext).dao().observePendingSales().collect { entries ->
+                    val latest = entries.take(3).joinToString("\\n") { item ->
+                        val label = item.description.take(26)
+                        "$label  ${moneyText(item.soldPriceCents)}"
+                    }.ifBlank { "Waiting for possible sales…" }
+                    Handler(mainLooper).post {
+                        overlayHeader?.text = "● Cowlitz Coin  •  ${entries.size} pending"
+                        overlayLog?.text = latest
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            overlayRoot = null
+        }
+    }
+
+    private fun moneyText(cents: Long): String =
+        java.text.NumberFormat.getCurrencyInstance(Locale.US).format(cents / 100.0)
+
+    private fun hideFloatingOverlay() {
+        overlayRoot?.let { view -> runCatching { overlayManager?.removeView(view) } }
+        overlayRoot = null
+        overlayHeader = null
+        overlayLog = null
+        overlayManager = null
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "TikTok screen scanner", NotificationManager.IMPORTANCE_LOW)
@@ -223,7 +338,7 @@ class TikTokScanService : Service() {
     }
 
     override fun onDestroy() {
-        virtualDisplay?.release()
+        hideFloatingOverlay()\n        virtualDisplay?.release()
         imageReader?.close()
         projection?.stop()
         workerThread?.quitSafely()
