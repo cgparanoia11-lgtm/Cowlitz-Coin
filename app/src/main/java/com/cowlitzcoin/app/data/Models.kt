@@ -25,7 +25,7 @@ data class Sale(
     val inventoryItemId: Long? = null,
     val groupId: String? = null,
     val soldAt: Long = System.currentTimeMillis(),
-    val saleType: String = "MANUAL"
+    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL"
 )
 
 @Entity(tableName = "pending_sales")
@@ -39,7 +39,7 @@ data class PendingSale(
     val sourceNote: String = "",
     val screenshotPath: String? = null,
     @androidx.room.ColumnInfo(defaultValue = "''") val detectionKey: String = "",
-    val saleType: String = "MANUAL"
+    @androidx.room.ColumnInfo(defaultValue = "'MANUAL'") val saleType: String = "MANUAL"
 )
 
 @Entity(tableName = "detected_events")
