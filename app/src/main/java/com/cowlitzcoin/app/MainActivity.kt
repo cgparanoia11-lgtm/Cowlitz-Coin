@@ -4,6 +4,9 @@ import android.os.Bundle
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.provider.Settings
+import android.net.Uri
+import android.os.Build
 import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,6 +59,22 @@ private fun CowlitzApp(dao: CowlitzDao) {
             ContextCompat.startForegroundService(context, serviceIntent)
         }
     }
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)) {
+            captureLauncher.launch(projectionManager.createScreenCaptureIntent())
+        }
+    }
+    val startTikTokScan = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+            val overlayIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            overlayPermissionLauncher.launch(overlayIntent)
+        } else {
+            captureLauncher.launch(projectionManager.createScreenCaptureIntent())
+        }
+    }
     var screen by remember { mutableStateOf(Screen.Dashboard) }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Cowlitz Coin") }) },
@@ -82,7 +101,7 @@ private fun CowlitzApp(dao: CowlitzDao) {
             when (screen) {
                 Screen.Dashboard -> DashboardScreen(
                     dao,
-                    onStartTikTokScan = { captureLauncher.launch(projectionManager.createScreenCaptureIntent()) },
+                    onStartTikTokScan = { startTikTokScan() },
                     onStopTikTokScan = { context.stopService(Intent(context, TikTokScanService::class.java)) }
                 )
                 Screen.Inventory -> InventoryScreen(dao)
