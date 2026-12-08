@@ -479,7 +479,6 @@ class TikTokScanService : Service() {
                         pendingOverlayCount = entries.size
                         refreshOverlayState()
                     }
-                    }
                 }
             }
         } catch (_: Exception) {
