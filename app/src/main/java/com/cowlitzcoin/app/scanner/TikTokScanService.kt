@@ -157,8 +157,8 @@ class TikTokScanService : Service() {
                 return@setOnImageAvailableListener
             }
             try {
-                val bottomCrop = cropBottomInches(image, density)
-                if (bottomCrop == null) processing.set(false) else recognizeBottomArea(bottomCrop)
+                val saleArea = cropBottomSaleArea(image)
+                if (saleArea == null) processing.set(false) else recognizeBottomArea(saleArea)
             } catch (_: Exception) {
                 processing.set(false)
             } finally {
@@ -173,7 +173,7 @@ class TikTokScanService : Service() {
         )
     }
 
-    private fun cropBottomInches(image: Image, densityDpi: Int): Bitmap? {
+    private fun cropBottomSaleArea(image: Image): Bitmap? {
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -181,9 +181,9 @@ class TikTokScanService : Service() {
         val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
         buffer.rewind()
         full.copyPixelsFromBuffer(buffer)
-        // Keep the crop anchored to the bottom edge, but allow enough height to include the full winning-bid bar.
-        // This is a middle ground between the earlier overly tall crop and the 0.55-inch crop that missed the bar.
-        val cropHeight = (densityDpi * 0.9f).toInt().coerceIn(1, image.height)
+        // TikTok's viewer-side auction result and Surprise Set reveal appear in the lower LIVE interface.
+        // Scan the lower third rather than a tiny strip fixed to the physical bottom edge.
+        val cropHeight = (image.height * 0.34f).toInt().coerceIn(1, image.height)
         val top = image.height - cropHeight
         val crop = Bitmap.createBitmap(full, 0, top, image.width, cropHeight)
         full.recycle()
@@ -200,9 +200,18 @@ class TikTokScanService : Service() {
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
-        val hasWinMarker = normalized.contains("winning bid") ||
-            Regex("""\bwon\b""").containsMatchIn(normalized)
-        if (!hasWinMarker) {
+        // Only treat an auction result as a sale. A live "currently winning" bidder or a
+        // viewer's payment/congratulations popup is not sufficient on its own.
+        val hasCompletedAuctionMarker = listOf(
+            "auction ended", "winning bid", "winning bidder", "winner:", "won by", "sold to"
+        ).any { normalized.contains(it) }
+        val isSurpriseSet = normalized.contains("surprise set")
+        val hasSurpriseReveal = isSurpriseSet && (
+            normalized.contains("assigned item") || normalized.contains("item revealed") ||
+            normalized.contains("your item") || normalized.contains("winner:")
+        )
+        val isCompletedSale = hasCompletedAuctionMarker || hasSurpriseReveal
+        if (!isCompletedSale) {
             consecutiveNoWinScans++
             if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
             bitmap.recycle()
@@ -228,13 +237,18 @@ class TikTokScanService : Service() {
         }
 
         winEventLatched = true
-        val excluded = listOf("buyer", "won", "winning bid")
+        val excluded = listOf(
+            "buyer", "winner", "winning bid", "winning bidder", "auction ended",
+            "surprise set", "assigned item", "item revealed", "sold to", "won by"
+        )
         val description = lines.firstOrNull { line ->
             line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
-                excluded.none { line.lowercase(Locale.US).contains(it) }
-        }?.take(120) ?: "TikTok sale detected"
-        val buyer = Regex("""(?i)(?:buyer|sold to|to)\s*[:\-]?\s*([A-Za-z0-9_. ]{2,32})""")
+                excluded.none { line.lowercase(Locale.US).contains(it) } &&
+                !line.lowercase(Locale.US).contains("remaining")
+        }?.take(120) ?: if (isSurpriseSet) "Surprise Set — item needs review" else "TikTok auction — item needs review"
+        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
+        val saleType = if (isSurpriseSet) "SURPRISE_SET" else "REGULAR_AUCTION"
         val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
         val detectionKey = MessageDigest.getInstance("SHA-256")
             .digest(eventIdentity.toByteArray())
@@ -259,9 +273,10 @@ class TikTokScanService : Service() {
                     buyer = buyer,
                     platform = "TikTok",
                     soldPriceCents = cents,
-                    sourceNote = "Detected from the adjusted bottom scan strip (white-bar area)",
+                    sourceNote = if (isSurpriseSet) "Viewer-side TikTok Surprise Set result" else "Viewer-side TikTok completed auction result",
                     screenshotPath = screenshot.absolutePath,
-                    detectionKey = detectionKey
+                    detectionKey = detectionKey,
+                    saleType = saleType
                 )
             )
         }
