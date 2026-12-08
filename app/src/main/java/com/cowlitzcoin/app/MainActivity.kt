@@ -188,6 +188,7 @@ private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onRe
                 OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.fillMaxWidth()) { Text("Stop Scanning") }
             }
         }
+        ItemPhotoTuningCard()
         MetricCard("Total sales", money(revenue))
         MetricCard("Realized profit / loss", money(profit))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -213,6 +214,29 @@ private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onRe
             }) { Text("Save & Start New") } },
             dismissButton = { TextButton(onClick = { showNewSessionConfirm = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun ItemPhotoTuningCard() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("item_capture", android.content.Context.MODE_PRIVATE) }
+    var sensitivity by remember { mutableFloatStateOf(prefs.getFloat("sensitivity", 5f).coerceIn(1f, 10f)) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Item photo detection", style = MaterialTheme.typography.titleMedium)
+            Text("Adjust how much screen movement is needed before the app treats it as an item being presented.")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Conservative", style = MaterialTheme.typography.bodySmall)
+                Text("Sensitive", style = MaterialTheme.typography.bodySmall)
+            }
+            Slider(value = sensitivity, onValueChange = {
+                sensitivity = it
+                prefs.edit().putFloat("sensitivity", it).apply()
+            }, valueRange = 1f..10f, steps = 8)
+            Text("Sensitivity ${sensitivity.toInt()}/10", style = MaterialTheme.typography.labelMedium)
+            Text("Higher sensitivity catches smaller movements but may capture unrelated motion. Lower sensitivity waits for a larger change.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

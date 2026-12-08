@@ -261,27 +261,64 @@ class TikTokScanService : Service() {
     // Motion followed by a short stable period is used as a practical proxy for
     // the streamer moving an item into view and holding it up.
     private fun monitorItemPresentation(bitmap: Bitmap, now: Long) {
-        val sample = Bitmap.createScaledBitmap(bitmap, 48, 48, false)
+        // Compare an 8x8 grid instead of a whole-frame percentage. A presented
+        // hand/item changes a connected patch; ticker text and broad flicker are filtered.
+        val sample = Bitmap.createScaledBitmap(bitmap, 64, 64, false)
         val previous = lastItemSample
-        var motionScore = 0f
+        var largestMotionCluster = 0
         if (previous != null) {
-            val before = IntArray(48 * 48)
-            val after = IntArray(48 * 48)
-            previous.getPixels(before, 0, 48, 0, 0, 48, 48)
-            sample.getPixels(after, 0, 48, 0, 0, 48, 48)
-            var changed = 0
-            for (i in before.indices) {
-                val a = before[i]
-                val b = after[i]
-                val delta = (kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
-                    kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
-                    kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))) / 3
-                if (delta > 34) changed++
+            val before = IntArray(64 * 64)
+            val after = IntArray(64 * 64)
+            previous.getPixels(before, 0, 64, 0, 0, 64, 64)
+            sample.getPixels(after, 0, 64, 0, 0, 64, 64)
+            val activeTiles = BooleanArray(64)
+            for (tileY in 0 until 8) for (tileX in 0 until 8) {
+                var changed = 0
+                for (y in tileY * 8 until tileY * 8 + 8) for (x in tileX * 8 until tileX * 8 + 8) {
+                    val index = y * 64 + x
+                    val a = before[index]
+                    val b = after[index]
+                    val delta = (kotlin.math.abs(android.graphics.Color.red(a) - android.graphics.Color.red(b)) +
+                        kotlin.math.abs(android.graphics.Color.green(a) - android.graphics.Color.green(b)) +
+                        kotlin.math.abs(android.graphics.Color.blue(a) - android.graphics.Color.blue(b))) / 3
+                    if (delta > 34) changed++
+                }
+                activeTiles[tileY * 8 + tileX] = changed >= 12
             }
-            motionScore = changed.toFloat() / before.size
+            val visited = BooleanArray(64)
+            for (start in 0 until 64) {
+                if (!activeTiles[start] || visited[start]) continue
+                val queue = java.util.ArrayDeque<Int>()
+                queue.add(start)
+                visited[start] = true
+                var cluster = 0
+                while (queue.isNotEmpty()) {
+                    val current = queue.removeFirst()
+                    cluster++
+                    val cx = current % 8
+                    val cy = current / 8
+                    for (dy in -1..1) for (dx in -1..1) {
+                        val nx = cx + dx
+                        val ny = cy + dy
+                        if (nx !in 0..7 || ny !in 0..7) continue
+                        val next = ny * 8 + nx
+                        if (activeTiles[next] && !visited[next]) {
+                            visited[next] = true
+                            queue.add(next)
+                        }
+                    }
+                }
+                largestMotionCluster = maxOf(largestMotionCluster, cluster)
+            }
         }
         previous?.recycle()
         lastItemSample = sample
+
+        val sensitivity = getSharedPreferences("item_capture", MODE_PRIVATE)
+            .getFloat("sensitivity", 5f).coerceIn(1f, 10f)
+        // 1 = conservative (10 connected tiles); 10 = sensitive (2 connected tiles).
+        val requiredTiles = (11f - sensitivity).toInt().coerceIn(2, 10)
+        val meaningfulMotion = largestMotionCluster >= requiredTiles && largestMotionCluster <= 48
 
         val capture = pendingItemCapture
         if (capture != null) {
@@ -290,13 +327,13 @@ class TikTokScanService : Service() {
                 pendingItemCapture = null
                 return
             }
-            if (motionScore >= 0.025f) {
+            if (meaningfulMotion) {
                 itemCaptureSawMotion = true
                 itemCaptureLastMotionAt = now
                 itemCaptureStableFrames = 0
-            } else if (itemCaptureSawMotion && now - itemCaptureLastMotionAt >= 650L) {
+            } else if (itemCaptureSawMotion && now - itemCaptureLastMotionAt >= 900L) {
                 itemCaptureStableFrames++
-                if (itemCaptureStableFrames >= 2 && now - itemCaptureStartedAt >= 1800L) {
+                if (itemCaptureStableFrames >= 2 && now - itemCaptureStartedAt >= 2200L) {
                     val output = ByteArrayOutputStream()
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 92, output)
                     capture.complete(output.toByteArray())
@@ -304,7 +341,7 @@ class TikTokScanService : Service() {
                 }
             }
         }
-        if (motionScore >= 0.025f) lastItemMotionAt = now
+        if (meaningfulMotion) lastItemMotionAt = now
     }
 
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
