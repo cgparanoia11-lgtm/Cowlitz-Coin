@@ -54,7 +54,8 @@ class TikTokScanService : Service() {
         const val EXTRA_RESULT_DATA = "projection_result_data"
         private const val CHANNEL_ID = "tiktok_screen_scanner"
         private const val NOTIFICATION_ID = 4201
-        private const val FRAME_INTERVAL_MS = 1800L
+        private const val FRAME_INTERVAL_MS = 2200L
+        private const val WIN_REARM_MISSES = 2
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,6 +66,8 @@ class TikTokScanService : Service() {
     private var workerHandler: Handler? = null
     private var lastFrameAt = 0L
     private val processing = AtomicBoolean(false)
+    private var winEventLatched = false
+    private var consecutiveNoWinScans = 0
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private var overlayManager: WindowManager? = null
     private var overlayRoot: LinearLayout? = null
@@ -97,7 +100,7 @@ class TikTokScanService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("Cowlitz Coin is scanning TikTok")
-            .setContentText("Watching only the bottom third of your screen. Tap Stop in Cowlitz Coin to end.")
+            .setContentText("Watching the bottom 1.5 inches for auction wins. Tap Stop in Cowlitz Coin to end.")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -145,8 +148,8 @@ class TikTokScanService : Service() {
                 return@setOnImageAvailableListener
             }
             try {
-                val bottomCrop = cropBottomThird(image)
-                if (bottomCrop == null) processing.set(false) else recognizeBottomThird(bottomCrop)
+                val bottomCrop = cropBottomInches(image, density)
+                if (bottomCrop == null) processing.set(false) else recognizeBottomArea(bottomCrop)
             } catch (_: Exception) {
                 processing.set(false)
             } finally {
@@ -161,7 +164,7 @@ class TikTokScanService : Service() {
         )
     }
 
-    private fun cropBottomThird(image: Image): Bitmap? {
+    private fun cropBottomInches(image: Image, densityDpi: Int): Bitmap? {
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -169,13 +172,14 @@ class TikTokScanService : Service() {
         val full = Bitmap.createBitmap(paddedWidth, image.height, Bitmap.Config.ARGB_8888)
         buffer.rewind()
         full.copyPixelsFromBuffer(buffer)
-        val top = (image.height * 2) / 3
-        val crop = Bitmap.createBitmap(full, 0, top, image.width, image.height - top)
+        val cropHeight = (densityDpi * 1.5f).toInt().coerceIn(1, image.height)
+        val top = image.height - cropHeight
+        val crop = Bitmap.createBitmap(full, 0, top, image.width, cropHeight)
         full.recycle()
         return crop
     }
 
-    private fun recognizeBottomThird(bitmap: Bitmap) {
+    private fun recognizeBottomArea(bitmap: Bitmap) {
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
             .addOnSuccessListener { result -> handleRecognizedText(result.text, bitmap) }
             .addOnFailureListener { bitmap.recycle() }
@@ -185,10 +189,21 @@ class TikTokScanService : Service() {
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
-        val markers = listOf("sold", "purchase complete", "order placed", "payment received", "paid", "winning bid")
-        val hasWinMarker = Regex("""\bwon\b""").containsMatchIn(normalized)
+        val hasWinMarker = normalized.contains("winning bid") ||
+            Regex("""\bwon\b""").containsMatchIn(normalized)
+        if (!hasWinMarker) {
+            consecutiveNoWinScans++
+            if (consecutiveNoWinScans >= WIN_REARM_MISSES) winEventLatched = false
+            bitmap.recycle()
+            return
+        }
+        consecutiveNoWinScans = 0
+        if (winEventLatched) {
+            bitmap.recycle()
+            return
+        }
         val priceMatch = Regex("""\$\s?\d{1,3}(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
-        if ((markers.none { normalized.contains(it) } && !hasWinMarker) || priceMatch == null) {
+        if (priceMatch == null) {
             bitmap.recycle()
             return
         }
@@ -201,15 +216,17 @@ class TikTokScanService : Service() {
             return
         }
 
-        val excluded = listOf("sold", "purchase", "complete", "order", "payment", "received", "paid", "buyer", "won", "winning bid")
+        winEventLatched = true
+        val excluded = listOf("buyer", "won", "winning bid")
         val description = lines.firstOrNull { line ->
             line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
                 excluded.none { line.lowercase(Locale.US).contains(it) }
         }?.take(120) ?: "TikTok sale detected"
         val buyer = Regex("""(?i)(?:buyer|sold to|to)\s*[:\-]?\s*([A-Za-z0-9_. ]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
-        val detectionKey = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(normalized.toByteArray())
+        val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
+        val detectionKey = MessageDigest.getInstance("SHA-256")
+            .digest(eventIdentity.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
         val output = ByteArrayOutputStream()
@@ -231,7 +248,7 @@ class TikTokScanService : Service() {
                     buyer = buyer,
                     platform = "TikTok",
                     soldPriceCents = cents,
-                    sourceNote = "Detected from the bottom third of the screen",
+                    sourceNote = "Detected from the bottom 1.5 inches of the screen",
                     screenshotPath = screenshot.absolutePath,
                     detectionKey = detectionKey
                 )
