@@ -107,7 +107,7 @@ class TikTokScanService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("Cowlitz Coin is scanning TikTok")
-            .setContentText("Watching the bottom 1.5 inches for auction wins. Tap Stop in Cowlitz Coin to end.")
+            .setContentText("Screen capture is ready. Use Start or Stop in the floating overlay to control scanning.")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -119,7 +119,7 @@ class TikTokScanService : Service() {
         }
 
         try {
-            trackingActive = true
+            trackingActive = false
             beginProjection(resultCode, resultData)
             showFloatingOverlay()
             refreshOverlayState()
@@ -287,13 +287,46 @@ class TikTokScanService : Service() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, 0, dp(5))
         }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun controlButton(label: String, color: Int, action: () -> Unit): TextView =
+            TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                background = GradientDrawable().apply {
+                    setColor(color)
+                    cornerRadius = dp(8).toFloat()
+                }
+                setOnClickListener { action() }
+            }
+        val startButton = controlButton("START", Color.rgb(35, 135, 75)) {
+            trackingActive = true
+            refreshOverlayState()
+        }
+        val stopButton = controlButton("STOP", Color.rgb(170, 55, 55)) {
+            trackingActive = false
+            refreshOverlayState()
+        }
         val log = TextView(this).apply {
-            text = "Waiting for possible sales…"
+            text = "Scanning is off. Tap START when ready."
             setTextColor(Color.WHITE)
             textSize = 11f
             maxLines = 5
         }
+        controls.addView(startButton, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+            marginEnd = dp(5)
+        })
+        controls.addView(stopButton, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+            marginStart = dp(5)
+        })
         root.addView(header)
+        root.addView(controls)
         root.addView(log)
         val params = WindowManager.LayoutParams(
             dp(220), WindowManager.LayoutParams.WRAP_CONTENT,
