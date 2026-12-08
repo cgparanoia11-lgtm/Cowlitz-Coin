@@ -202,13 +202,14 @@ class TikTokScanService : Service() {
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
         // Only treat an auction result as a sale. A live "currently winning" bidder or a
         // viewer's payment/congratulations popup is not sufficient on its own.
-        val hasCompletedAuctionMarker = listOf(
-            "auction ended", "winning bid", "winning bidder", "winner:", "won by", "sold to"
-        ).any { normalized.contains(it) }
+        val hasWinnerLabel = Regex("""\bwinner\b""").containsMatchIn(normalized)
+        val hasCompletedAuctionMarker = normalized.contains("auction ended") ||
+            hasWinnerLabel || normalized.contains("won by") || normalized.contains("sold to") ||
+            (normalized.contains("winning bid") && !normalized.contains("current winning bid") && hasWinnerLabel)
         val isSurpriseSet = normalized.contains("surprise set")
         val hasSurpriseReveal = isSurpriseSet && (
             normalized.contains("assigned item") || normalized.contains("item revealed") ||
-            normalized.contains("your item") || normalized.contains("winner:")
+            normalized.contains("your item") || hasWinnerLabel
         )
         val isCompletedSale = hasCompletedAuctionMarker || hasSurpriseReveal
         if (!isCompletedSale) {
@@ -246,7 +247,7 @@ class TikTokScanService : Service() {
                 excluded.none { line.lowercase(Locale.US).contains(it) } &&
                 !line.lowercase(Locale.US).contains("remaining")
         }?.take(120) ?: if (isSurpriseSet) "Surprise Set — item needs review" else "TikTok auction — item needs review"
-        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
+        val buyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()?.take(40).orEmpty()
         val saleType = if (isSurpriseSet) "SURPRISE_SET" else "REGULAR_AUCTION"
         val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
