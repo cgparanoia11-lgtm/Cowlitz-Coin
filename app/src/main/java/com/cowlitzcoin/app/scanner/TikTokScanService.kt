@@ -409,11 +409,13 @@ class TikTokScanService : Service() {
             showScanAreaSelector()
         }
         val closeButton = controlButton("CLOSE OVERLAY", Color.rgb(105, 75, 75)) {
+            // Hide only the floating controls. Keep MediaProjection and this foreground
+            // service alive so the app can reopen the overlay without asking for capture again.
             trackingActive = false
+            hideFloatingOverlay()
             val launch = packageManager.getLaunchIntentForPackage(packageName)
             launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (launch != null) startActivity(launch)
-            stopSelf()
         }
         root.addView(header)
         root.addView(controls)
