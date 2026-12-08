@@ -355,9 +355,19 @@ class TikTokScanService : Service() {
         val areaButton = controlButton("SET SCAN AREA", Color.rgb(45, 105, 155)) {
             showScanAreaSelector()
         }
+        val closeButton = controlButton("CLOSE OVERLAY", Color.rgb(105, 75, 75)) {
+            trackingActive = false
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            if (launch != null) startActivity(launch)
+            stopSelf()
+        }
         root.addView(header)
         root.addView(controls)
         root.addView(areaButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply {
+            topMargin = dp(6)
+        })
+        root.addView(closeButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)).apply {
             topMargin = dp(6)
         })
         root.addView(log)
@@ -480,11 +490,14 @@ class TikTokScanService : Service() {
             }
             setOnClickListener {
                 val r = selection.bounds()
+                // Normalize against the selector's actual laid-out dimensions.
+                val selectorWidth = selection.width.toFloat().coerceAtLeast(1f)
+                val selectorHeight = selection.height.toFloat().coerceAtLeast(1f)
                 prefs.edit()
-                    .putFloat("left", (r.left / screenWidth).coerceIn(0f, 1f))
-                    .putFloat("top", (r.top / screenHeight).coerceIn(0f, 1f))
-                    .putFloat("right", (r.right / screenWidth).coerceIn(0f, 1f))
-                    .putFloat("bottom", (r.bottom / screenHeight).coerceIn(0f, 1f))
+                    .putFloat("left", (r.left / selectorWidth).coerceIn(0f, 1f))
+                    .putFloat("top", (r.top / selectorHeight).coerceIn(0f, 1f))
+                    .putFloat("right", (r.right / selectorWidth).coerceIn(0f, 1f))
+                    .putFloat("bottom", (r.bottom / selectorHeight).coerceIn(0f, 1f))
                     .apply()
                 overlayManager?.removeView(selector)
                 scanAreaSelector = null
