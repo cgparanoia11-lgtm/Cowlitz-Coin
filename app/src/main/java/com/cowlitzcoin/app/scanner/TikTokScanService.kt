@@ -250,29 +250,41 @@ class TikTokScanService : Service() {
             return
         }
 
-        val priceMatch = Regex("""\$\s?\d+(?:,\d{3})*(?:\.\d{2})?""").find(normalized)
+        val failedOrder = listOf("order failed", "payment failed", "failed order", "cancelled", "canceled", "declined")
+            .any { normalized.contains(it) }
+        val completedSale = Regex("""\bwon\b""").containsMatchIn(normalized) ||
+            normalized.contains("winning bid") || normalized.contains("winning bidder") ||
+            Regex("""\bwinner\b""").containsMatchIn(normalized) ||
+            normalized.contains("auction ended") || normalized.contains("sold to") || normalized.contains("won by")
+        val shippingLine = Regex("""(?i)shipping|ship cost|shipping fee|postage|delivery fee""")
+        val priceLine = lines.firstOrNull { line ->
+            !shippingLine.containsMatchIn(line) && Regex("""\$\s?\d""").containsMatchIn(line)
+        }
+        val priceMatch = priceLine?.let { Regex("""\$\s?\d+(?:,\d{3})*(?:\.\d{2})?""").find(it) }
         val cents = priceMatch?.value?.replace("$", "")?.replace(",", "")?.trim()
             ?.toBigDecimalOrNull()?.movePointRight(2)
             ?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
             ?.takeIf { it > 0 } ?: 0L
 
         winEventLatched = true
-        val excluded = listOf(
+        val excludedPhrases = listOf(
             "buyer", "winner", "winning bid", "winning bidder", "auction ended",
-            "surprise set", "assigned item", "item revealed", "sold to", "won by"
+            "surprise set", "assigned item", "item revealed", "shipping", "postage",
+            "delivery fee", "order failed", "payment failed", "cancelled", "canceled",
+            "declined", "sold to", "won by", "remaining", "username", "tiktok"
         )
         val description = lines.firstOrNull { line ->
             val lower = line.lowercase(Locale.US)
             line.length >= 3 && !Regex("""\$\s?\d""").containsMatchIn(line) &&
-                excluded.none { lower.contains(it) } &&
-                !listOf("remaining", "winning", "auction", "bid", "username", "tiktok").any { lower.contains(it) }
-        }?.take(120) ?: if (normalized.contains("surprise set")) "Surprise Set — item needs review" else "Item not detected"
+                excludedPhrases.none { lower.contains(it) } &&
+                !listOf("winning", "auction", "bid").any { lower.contains(it) }
+        }?.take(120) ?: "Item not identified"
         val labeledBuyer = Regex("""(?i)(?:winning bidder|winner|won by|sold to|buyer)\s*(?:is\s+)?[:\-]?\s*@?([A-Za-z0-9_.]{2,32})""")
             .find(rawText)?.groupValues?.getOrNull(1)?.trim()
         val taggedBuyer = Regex("""@([A-Za-z0-9_.]{2,32})""").find(rawText)?.groupValues?.getOrNull(1)
         val buyer = (labeledBuyer ?: taggedBuyer).orEmpty().take(40)
         val saleType = if (normalized.contains("surprise set") || normalized.contains("item revealed") || normalized.contains("assigned item")) "SURPRISE_SET" else "REGULAR_AUCTION"
-        val eventIdentity = cents.toString() + "|" + description.lowercase(Locale.US) + "|" + System.currentTimeMillis()
+        val eventIdentity = cents.toString() + "|" + buyer.lowercase(Locale.US) + "|" + System.currentTimeMillis()
         val detectionKey = MessageDigest.getInstance("SHA-256")
             .digest(eventIdentity.toByteArray())
             .joinToString("") { "%02x".format(it) }
@@ -290,18 +302,37 @@ class TikTokScanService : Service() {
             val filename = "tiktok_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg"
             val screenshot = File(directory, filename)
             withContext(Dispatchers.IO) { screenshot.writeBytes(screenshotBytes) }
-            dao.addPendingSale(
-                PendingSale(
-                    description = description,
-                    buyer = buyer,
-                    platform = "TikTok",
-                    soldPriceCents = cents,
-                    sourceNote = if (cents == 0L) "Price not detected — enter it during review" else "Viewer-side TikTok sale event",
-                    screenshotPath = screenshot.absolutePath,
-                    detectionKey = detectionKey,
-                    saleType = saleType
+            val needsReview = failedOrder || !completedSale || buyer.isBlank() || cents <= 0L
+            if (needsReview) {
+                dao.addPendingSale(
+                    PendingSale(
+                        description = description,
+                        buyer = buyer,
+                        platform = "TikTok",
+                        soldPriceCents = cents,
+                        sourceNote = when {
+                            failedOrder -> "Order failed or was declined"
+                            !completedSale -> "Sale completion could not be confirmed"
+                            buyer.isBlank() -> "Buyer could not be identified"
+                            else -> "Winning price could not be identified"
+                        },
+                        screenshotPath = screenshot.absolutePath,
+                        detectionKey = detectionKey,
+                        saleType = saleType
+                    )
                 )
-            )
+            } else {
+                dao.addSale(
+                    com.cowlitzcoin.app.data.Sale(
+                        description = description,
+                        buyer = buyer,
+                        platform = "TikTok",
+                        soldPriceCents = cents,
+                        saleType = saleType,
+                        screenshotPath = screenshot.absolutePath
+                    )
+                )
+            }
         }
     }
 
