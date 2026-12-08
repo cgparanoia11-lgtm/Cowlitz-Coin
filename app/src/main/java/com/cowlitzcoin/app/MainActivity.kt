@@ -31,6 +31,7 @@ private enum class Screen(val label: String) {
     Dashboard("Home"), Inventory("Inventory"), NewSale("Add Sale"), Pending("Review"), History("History")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CowlitzApp(dao: CowlitzDao) {
     var screen by remember { mutableStateOf(Screen.Dashboard) }
@@ -166,6 +167,7 @@ private fun AddInventoryDialog(dao: CowlitzDao, onDismiss: () -> Unit) {
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NewSaleScreen(dao: CowlitzDao) {
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
