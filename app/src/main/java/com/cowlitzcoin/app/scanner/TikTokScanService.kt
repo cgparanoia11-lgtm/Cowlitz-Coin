@@ -188,10 +188,19 @@ class TikTokScanService : Service() {
         full.copyPixelsFromBuffer(buffer)
         // Use the user's saved normalized scan rectangle, mapped to the captured frame.
         val prefs = getSharedPreferences("scan_area", MODE_PRIVATE)
-        val left = (prefs.getFloat("left", 0.05f) * image.width).toInt().coerceIn(0, image.width - 1)
-        val top = (prefs.getFloat("top", 0.58f) * image.height).toInt().coerceIn(0, image.height - 1)
-        val right = (prefs.getFloat("right", 0.95f) * image.width).toInt().coerceIn(left + 1, image.width)
-        val bottom = (prefs.getFloat("bottom", 0.92f) * image.height).toInt().coerceIn(top + 1, image.height)
+        val savedLeft = prefs.getFloat("left", 0.05f)
+        val savedTop = prefs.getFloat("top", 0.58f)
+        val savedRight = prefs.getFloat("right", 0.95f)
+        val savedBottom = prefs.getFloat("bottom", 0.92f)
+        val valid = savedLeft in 0f..0.99f && savedTop in 0f..0.99f &&
+            savedRight > savedLeft && savedRight <= 1f &&
+            savedBottom > savedTop && savedBottom <= 1f
+        val normalized = if (valid) RectF(savedLeft, savedTop, savedRight, savedBottom)
+            else RectF(0.05f, 0.58f, 0.95f, 0.92f)
+        val left = (normalized.left * image.width).toInt().coerceIn(0, image.width - 1)
+        val top = (normalized.top * image.height).toInt().coerceIn(0, image.height - 1)
+        val right = (normalized.right * image.width).toInt().coerceIn(left + 1, image.width)
+        val bottom = (normalized.bottom * image.height).toInt().coerceIn(top + 1, image.height)
         val crop = Bitmap.createBitmap(full, left, top, right - left, bottom - top)
         full.recycle()
         return crop
@@ -448,12 +457,7 @@ class TikTokScanService : Service() {
         val prefs = getSharedPreferences("scan_area", MODE_PRIVATE)
         val screenWidth = resources.displayMetrics.widthPixels.toFloat()
         val screenHeight = resources.displayMetrics.heightPixels.toFloat()
-        val initial = RectF(
-            prefs.getFloat("left", 0.05f) * screenWidth,
-            prefs.getFloat("top", 0.58f) * screenHeight,
-            prefs.getFloat("right", 0.95f) * screenWidth,
-            prefs.getFloat("bottom", 0.92f) * screenHeight
-        )
+        val initial = RectF(0f, 0f, screenWidth, screenHeight)
         val selector = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
@@ -489,19 +493,26 @@ class TikTokScanService : Service() {
                 cornerRadius = dp(8).toFloat()
             }
             setOnClickListener {
+                val selectorWidth = selection.width.toFloat()
+                val selectorHeight = selection.height.toFloat()
+                if (selectorWidth <= 0f || selectorHeight <= 0f) {
+                    overlayLog?.text = "Scan area wasn't saved. Please try again."
+                    return@setOnClickListener
+                }
                 val r = selection.bounds()
-                // Normalize against the selector's actual laid-out dimensions.
-                val selectorWidth = selection.width.toFloat().coerceAtLeast(1f)
-                val selectorHeight = selection.height.toFloat().coerceAtLeast(1f)
-                prefs.edit()
-                    .putFloat("left", (r.left / selectorWidth).coerceIn(0f, 1f))
-                    .putFloat("top", (r.top / selectorHeight).coerceIn(0f, 1f))
-                    .putFloat("right", (r.right / selectorWidth).coerceIn(0f, 1f))
-                    .putFloat("bottom", (r.bottom / selectorHeight).coerceIn(0f, 1f))
-                    .apply()
+                val left = (r.left / selectorWidth).coerceIn(0f, 1f)
+                val top = (r.top / selectorHeight).coerceIn(0f, 1f)
+                val right = (r.right / selectorWidth).coerceIn(0f, 1f)
+                val bottom = (r.bottom / selectorHeight).coerceIn(0f, 1f)
+                val saved = prefs.edit().putFloat("left", left).putFloat("top", top)
+                    .putFloat("right", right).putFloat("bottom", bottom).commit()
+                if (!saved || right <= left || bottom <= top) {
+                    overlayLog?.text = "Scan area wasn't saved. Please try again."
+                    return@setOnClickListener
+                }
                 overlayManager?.removeView(selector)
                 scanAreaSelector = null
-                overlayLog?.text = "Scan area saved. Scanner will use only this box."
+                overlayLog?.text = "Scan area saved and locked to the green box."
             }
         }
         val cancel = TextView(this).apply {
@@ -522,11 +533,22 @@ class TikTokScanService : Service() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         ).apply { setMargins(dp(8), dp(34), dp(8), 0) })
+        selector.post {
+            val w = selection.width.toFloat()
+            val h = selection.height.toFloat()
+            if (w > 0f && h > 0f) {
+                val l = prefs.getFloat("left", 0.05f).coerceIn(0f, 0.99f)
+                val t = prefs.getFloat("top", 0.58f).coerceIn(0f, 0.99f)
+                val r = prefs.getFloat("right", 0.95f).coerceIn(l + 0.01f, 1f)
+                val b = prefs.getFloat("bottom", 0.92f).coerceIn(t + 0.01f, 1f)
+                selection.setBounds(RectF(l * w, t * h, r * w, b * h))
+            }
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
         try {
@@ -556,6 +578,16 @@ class TikTokScanService : Service() {
         private val handleRadius = 34f
 
         fun bounds(): RectF = RectF(area)
+
+        fun setBounds(bounds: RectF) {
+            area.set(
+                bounds.left.coerceIn(0f, width.toFloat()),
+                bounds.top.coerceIn(0f, height.toFloat()),
+                bounds.right.coerceIn(0f, width.toFloat()),
+                bounds.bottom.coerceIn(0f, height.toFloat())
+            )
+            invalidate()
+        }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
