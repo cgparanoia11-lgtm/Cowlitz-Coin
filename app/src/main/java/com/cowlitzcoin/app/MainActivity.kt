@@ -53,6 +53,7 @@ private fun CowlitzApp(dao: CowlitzDao) {
     val captureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val serviceIntent = Intent(context, TikTokScanService::class.java).apply {
+                action = TikTokScanService.ACTION_START_SCANNING
                 putExtra(TikTokScanService.EXTRA_RESULT_CODE, result.resultCode)
                 putExtra(TikTokScanService.EXTRA_RESULT_DATA, result.data)
             }
