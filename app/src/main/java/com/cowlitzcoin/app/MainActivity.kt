@@ -1,7 +1,14 @@
 package com.cowlitzcoin.app
 
 import android.os.Bundle
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,9 +19,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import com.cowlitzcoin.app.data.*
+import com.cowlitzcoin.app.scanner.TikTokScanService
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
@@ -34,6 +45,17 @@ private enum class Screen(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CowlitzApp(dao: CowlitzDao) {
+    val context = LocalContext.current
+    val projectionManager = remember { context.getSystemService(MediaProjectionManager::class.java) }
+    val captureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val serviceIntent = Intent(context, TikTokScanService::class.java).apply {
+                putExtra(TikTokScanService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(TikTokScanService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(context, serviceIntent)
+        }
+    }
     var screen by remember { mutableStateOf(Screen.Dashboard) }
     Scaffold(
         topBar = { TopAppBar(title = { Text("Cowlitz Coin") }) },
@@ -58,7 +80,11 @@ private fun CowlitzApp(dao: CowlitzDao) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (screen) {
-                Screen.Dashboard -> DashboardScreen(dao)
+                Screen.Dashboard -> DashboardScreen(
+                    dao,
+                    onStartTikTokScan = { captureLauncher.launch(projectionManager.createScreenCaptureIntent()) },
+                    onStopTikTokScan = { context.stopService(Intent(context, TikTokScanService::class.java)) }
+                )
                 Screen.Inventory -> InventoryScreen(dao)
                 Screen.NewSale -> NewSaleScreen(dao)
                 Screen.Pending -> PendingScreen(dao)
@@ -76,7 +102,7 @@ private fun parseCents(value: String): Long? =
         ?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()
 
 @Composable
-private fun DashboardScreen(dao: CowlitzDao) {
+private fun DashboardScreen(dao: CowlitzDao, onStartTikTokScan: () -> Unit, onStopTikTokScan: () -> Unit) {
     val revenue by dao.observeRevenueCents().collectAsState(initial = 0L)
     val profit by dao.observeProfitCents().collectAsState(initial = 0L)
     val inventory by dao.observeInventory().collectAsState(initial = emptyList())
@@ -84,6 +110,16 @@ private fun DashboardScreen(dao: CowlitzDao) {
     val pending by dao.observePendingSales().collectAsState(initial = emptyList())
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Your sales at a glance", style = MaterialTheme.typography.titleLarge)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("TikTok live scanner", style = MaterialTheme.typography.titleMedium)
+                Text("Scans only the bottom third of your screen. Possible sales are saved to Pending Review with a local screenshot.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onStartTikTokScan, modifier = Modifier.weight(1f)) { Text("Start scanning") }
+                    OutlinedButton(onClick = onStopTikTokScan, modifier = Modifier.weight(1f)) { Text("Stop") }
+                }
+            }
+        }
         MetricCard("Total sales", money(revenue))
         MetricCard("Realized profit / loss", money(profit))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -258,6 +294,17 @@ private fun PendingScreen(dao: CowlitzDao) {
                         Text(item.description, style = MaterialTheme.typography.titleMedium)
                         Text("${item.platform} • ${money(item.soldPriceCents)}")
                         if (item.buyer.isNotBlank()) Text("Buyer: ${item.buyer}")
+                        val evidence = remember(item.screenshotPath) {
+                            item.screenshotPath?.let { path -> BitmapFactory.decodeFile(path)?.asImageBitmap() }
+                        }
+                        if (evidence != null) {
+                            Image(
+                                bitmap = evidence,
+                                contentDescription = "TikTok sale capture evidence",
+                                modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = {
                                 scope.launch {
