@@ -358,7 +358,7 @@ class TikTokScanService : Service() {
         // The wheel's final "Item Won" result is the presentation trigger for
         // surprise sets. Handle it before the sale latch check because the original
         // winning-bid event has already been recorded.
-        val itemWonReveal = Regex("""(?i)\\b(?:item\\s+won|you\\s+won|won\\s+item)\\b""")
+        val itemWonReveal = Regex("""(?i)\b(?:item\s+won|you\s+won|won\s+item)\b""")
             .containsMatchIn(normalized)
         if (itemWonReveal && pendingItemCapture != null && itemCaptureWaitsForReveal && !itemCaptureArmed) {
             val now = SystemClock.elapsedRealtime()
