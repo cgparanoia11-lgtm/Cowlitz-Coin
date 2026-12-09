@@ -66,7 +66,8 @@ class TikTokScanService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val FRAME_INTERVAL_MS = 2200L
         private const val ITEM_FRAME_INTERVAL_MS = 700L
-        private const val ITEM_CAPTURE_TIMEOUT_MS = 22000L
+        private const val ITEM_CAPTURE_TIMEOUT_MS = 45000L
+        private const val ITEM_CAPTURE_WAIT_TIMEOUT_MS = 65000L
         private const val WIN_REARM_MISSES = 2
     }
 
@@ -82,6 +83,8 @@ class TikTokScanService : Service() {
     private var lastItemMotionAt = 0L
     @Volatile private var pendingItemCapture: CompletableDeferred<ByteArray?>? = null
     @Volatile private var itemCaptureStartedAt = 0L
+    @Volatile private var itemCaptureWaitsForReveal = false
+    @Volatile private var itemCaptureArmed = false
     @Volatile private var itemCaptureSawMotion = false
     @Volatile private var itemCaptureStableFrames = 0
     @Volatile private var itemCaptureLastMotionAt = 0L
@@ -246,15 +249,19 @@ class TikTokScanService : Service() {
             .addOnCompleteListener { processing.set(false) }
     }
 
-    private fun beginItemCapture(): CompletableDeferred<ByteArray?> {
+    private fun beginItemCapture(waitForReveal: Boolean): CompletableDeferred<ByteArray?> {
         pendingItemCapture?.complete(null)
         val capture = CompletableDeferred<ByteArray?>()
         pendingItemCapture = capture
         val now = SystemClock.elapsedRealtime()
-        itemCaptureStartedAt = now
-        itemCaptureSawMotion = lastItemMotionAt > 0L && now - lastItemMotionAt < 4000L
+        itemCaptureWaitsForReveal = waitForReveal
+        itemCaptureArmed = !waitForReveal
+        itemCaptureStartedAt = if (waitForReveal) 0L else now
+        // Never count motion from the wheel spin or the sale screen as the item
+        // presentation. For surprise sets, start fresh only after "Item Won".
+        itemCaptureSawMotion = false
         itemCaptureStableFrames = 0
-        itemCaptureLastMotionAt = lastItemMotionAt
+        itemCaptureLastMotionAt = 0L
         return capture
     }
 
@@ -321,7 +328,7 @@ class TikTokScanService : Service() {
         val meaningfulMotion = largestMotionCluster >= requiredTiles && largestMotionCluster <= 48
 
         val capture = pendingItemCapture
-        if (capture != null) {
+        if (capture != null && itemCaptureArmed) {
             if (now - itemCaptureStartedAt >= ITEM_CAPTURE_TIMEOUT_MS) {
                 capture.complete(null)
                 pendingItemCapture = null
@@ -347,6 +354,22 @@ class TikTokScanService : Service() {
     private fun handleRecognizedText(rawText: String, bitmap: Bitmap) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val normalized = lines.joinToString(" ").lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
+
+        // The wheel's final "Item Won" result is the presentation trigger for
+        // surprise sets. Handle it before the sale latch check because the original
+        // winning-bid event has already been recorded.
+        val itemWonReveal = Regex("""(?i)\\b(?:item\\s+won|you\\s+won|won\\s+item)\\b""")
+            .containsMatchIn(normalized)
+        if (itemWonReveal && pendingItemCapture != null && itemCaptureWaitsForReveal && !itemCaptureArmed) {
+            val now = SystemClock.elapsedRealtime()
+            itemCaptureWaitsForReveal = false
+            itemCaptureArmed = true
+            itemCaptureStartedAt = now
+            itemCaptureSawMotion = false
+            itemCaptureStableFrames = 0
+            itemCaptureLastMotionAt = 0L
+            lastItemMotionAt = 0L
+        }
 
         // Raw OCR stays internal; unrelated TikTok text is never shown in the overlay.
 
@@ -420,7 +443,10 @@ class TikTokScanService : Service() {
         bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
         bitmap.recycle()
         val screenshotBytes = output.toByteArray()
-        val itemCapture = beginItemCapture()
+        // Regular auctions can begin looking for the item immediately. Surprise
+        // sets wait for the wheel's explicit "Item Won" result before monitoring
+        // presentation motion, so wheel animation cannot trigger the photo.
+        val itemCapture = beginItemCapture(waitForReveal = saleType == "SURPRISE_SET")
 
         // Display only the sale fields, never the raw OCR transcript.
         Handler(mainLooper).post {
@@ -463,7 +489,7 @@ class TikTokScanService : Service() {
                         sessionId = sessionId
                     )
                 )
-                val itemBytes = withTimeoutOrNull(ITEM_CAPTURE_TIMEOUT_MS) { itemCapture.await() }
+                val itemBytes = withTimeoutOrNull(ITEM_CAPTURE_WAIT_TIMEOUT_MS) { itemCapture.await() }
                 if (itemBytes != null) {
                     val itemFile = File(directory, "item_" + System.currentTimeMillis() + "_" + detectionKey.take(8) + ".jpg")
                     withContext(Dispatchers.IO) { itemFile.writeBytes(itemBytes) }
